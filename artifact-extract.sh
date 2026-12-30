@@ -1237,7 +1237,11 @@ compress_collection() {
     # one of the files being packed. So diagnostics are kept in a variable.
     # A pipeline reports its LAST command's status, so tar's own is passed out on the side.
     _why=''
-    _err=$( { { tar cf - -C "$_parent" "$_leaf" 2>&4 || echo "tar exit $?" >&4; } | gzip -c > "$_archive"; } 4>&1 | head -n 5 | tr '\n' ' ')
+    # The tar of BSD and macOS translates names to UTF-8 and complains about those it cannot;
+    # in this format it stores them byte by byte.
+    _fmt=''; case "$(tar --version 2>/dev/null)" in *bsdtar*) _fmt='--format=gnutar' ;; esac
+    # shellcheck disable=SC2086  # one word or none
+    _err=$( { { tar cf - $_fmt -C "$_parent" "$_leaf" 2>&4 || echo "tar exit $?" >&4; } | gzip -c > "$_archive"; } 4>&1 | head -n 5 | tr '\n' ' ')
     if [ -n "$_err" ]; then _why="$_err"; else verify_archive "$_archive" "$_parent" "$_leaf"; fi
     _asha=$(sha256_of "$_archive")
     if [ -n "$_asha" ]; then printf '%s  %s\n' "$_asha" "$_leaf.tar.gz" > "$_archive.sha256"

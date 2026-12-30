@@ -87,6 +87,7 @@ build "for f in regular empty fifo history link endless sparse; do copy_artifact
 run copy
 R="$D/[root]$S"
 check 'finishes with one archive, folder removed' eq "$(find "$OUT" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" 2
+_said=$(grep -A1 'could not be verified' "$T/copy.log"); [ -z "$_said" ] || { echo "        $_said"; [ -z "$GITHUB_ACTIONS" ] || echo "::error::$_said"; }
 check 'manifest is valid JSON throughout' json_ok "$M"
 check 'regular file copied' eq "$(cat "$R/regular" 2>/dev/null)" content
 check 'FIFO recorded, not opened' has "$M" 'fifo.*not a regular file'
