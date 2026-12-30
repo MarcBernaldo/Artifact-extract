@@ -214,7 +214,12 @@ place of `auth.log`), Debian, SUSE, an old one such as CentOS 7, a server with D
 running, one with an NFS mount whose server has been switched off, and one with several million
 files (the bodyfile should take about a minute per million, and stops at 30).
 
-### 5.6 Interruption, anywhere
+### 5.6 ESXi
+
+Not supported yet. [`TESTING_ESXI.md`](TESTING_ESXI.md) explains how to build a host to test on, the
+probe to run on it now, and what a version that supports it will have to pass.
+
+### 5.7 Interruption, anywhere
 
 Press Ctrl+C half-way through a real run. It must stop within seconds, seal what there is, write
 `"outcome": "interrupted"` and return 2. On Windows no shadow copy may be left. Also close the
