@@ -6,6 +6,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same branch makes the runs before it pointless, and macOS machines are few.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   # The version of Artifact Engine the collections are checked against. Raise it on purpose.
   ENGINE: cea8f77cd6cc3a385ddeccf1eea760d3dd2f112e
@@ -65,17 +70,16 @@ jobs:
   # sh here is bash in POSIX mode; dash comes with the system too.
   macos:
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        sh: [sh, dash]
     steps:
       - uses: actions/checkout@v5
-      - run: sh tests/test-collector.sh "${{ matrix.sh }}"
+      - run: sh tests/test-collector.sh sh
+      - if: always()
+        run: sh tests/test-collector.sh dash
 
+  # They come with several versions of Xcode, millions of files for the bodyfile to list.
   macos-real-run:
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v5
       - name: Collect as root and check the result

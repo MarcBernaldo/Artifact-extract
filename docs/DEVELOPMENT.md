@@ -51,7 +51,7 @@ it does not get built.
 | **Live-only or on disk?** | Live-only data (open handles, named pipes, in-memory state) is lost on reboot and ranks above anything the disk still holds. |
 | **Locked, and by what?** | Decides the acquisition path: direct copy, shadow copy, or raw volume read. |
 | **Does the downstream tool understand it?** | A collected artifact with no parser is inert. Either it lands where the parser already looks, or the gap is stated. |
-| **What is the OS counterpart?** | The two scripts are mirrors. Decide the Linux equivalent now, or record explicitly that there isn't one. |
+| **What is the OS counterpart?** | The two scripts are mirrors, and the second serves Linux, macOS and FreeBSD. Decide the equivalent now, or record explicitly that there isn't one. |
 
 Output of this stage: a short written verdict — **build / defer / reject**, with the reason.
 A rejection recorded is worth as much as a feature built; it stops the same idea being
@@ -84,7 +84,7 @@ step wrapper so it is hashed and recorded — a copy that bypasses it is invisib
 chain of custody.
 
 Specialist help is used by domain: PowerShell 5.1 semantics for the Windows side, POSIX
-shell portability for the Linux side, forensic soundness for anything touching acquisition
+shell portability for the Unix side, forensic soundness for anything touching acquisition
 or evidence handling.
 
 ---
@@ -107,7 +107,7 @@ Three tiers, cheapest first:
    Assert the run summary, verify both seals, and confirm the artifact is actually present
    and non-empty. A collection that "ran fine" but produced a zero-byte file has failed.
 3. **Before a release** — the full matrix across OS versions, elevated and unelevated,
-   plus a Linux run.
+   plus Linux, macOS and FreeBSD runs.
 
 Environment diversity is not optional here. Every significant bug in this project so far was
 found by running on a machine that differed from the developer's.

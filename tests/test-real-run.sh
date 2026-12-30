@@ -46,6 +46,10 @@ check 'no step failed' [ "$(grep -c '"status":"error"' "$M")" = 0 ]
 echo '        what was degraded or skipped:'
 grep -v '"status":"\(ok\|error\)"' "$M" | sed 's/.*"action":"\([^"]*\)".*"status":"\([^"]*\)".*"message":"\(.*\)"}$/\1 \2: \3/' | sort | uniq -c | sort -rn | head -n 25
 
+_slow=$(sed -n 's/.*"action":"\([^"]*\)".*"duration_ms":\([0-9]*\).*/\2 \1/p' "$M" | sort -rn | head -n 6 | awk '{printf "%s %.0fs, ", $2, $1/1000}')
+echo "        slowest steps: $_slow"
+[ -z "$GITHUB_ACTIONS" ] || echo "::notice::$OS, slowest steps: $_slow $(grep -v '"status":"ok"' "$M" | sed 's/.*"action":"\([^"]*\)".*"status":"\([^"]*\)".*/\1 \2/' | sort | uniq -c | sort -rn | head -n 12 | tr -s ' \n' ' ;')"
+
 check 'live captures before the disk' [ "$(sed -n 's/.*"category":"\(volatile\|disk\)".*/\1/p' "$M" | head -n 1)" != disk ]
 LR=live_response
 for f in $LR/process/ps_-axo_pid_user_lstart_args.txt $LR/system/date.txt $LR/storage/mount.txt \
