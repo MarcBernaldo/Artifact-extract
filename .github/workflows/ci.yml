@@ -85,3 +85,24 @@ jobs:
           $found = Invoke-ScriptAnalyzer -Path . -Recurse -Severity Error
           $found | Format-Table -AutoSize
           if ($found) { exit 1 }
+
+  # Runners are elevated and disposable: the one place shadow copies, locked hives and raw
+  # NTFS reads can be exercised for real. Nothing collected leaves the runner.
+  windows-real-run:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [powershell, pwsh]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Collect elevated and check the result
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'ae-out'
+          $before = @(Get-CimInstance Win32_ShadowCopy).Count
+          & ${{ matrix.engine }} -NoProfile -ExecutionPolicy Bypass -File artifact-extract.ps1 -All -Vss -Output $out
+          $code = $LASTEXITCODE
+          & ${{ matrix.engine }} -NoProfile -ExecutionPolicy Bypass -File tests\Test-RealRun.ps1 -Output $out -ExitCode $code -ShadowsBefore $before
+          exit $LASTEXITCODE
