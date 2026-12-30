@@ -142,8 +142,9 @@ timed() {
             return "$_rc" ;;
     esac
     wait "$CHILD"; _rc=$?; CHILD=''
-    # 137: it ignored the polite signal and timeout had to kill it.
-    [ "$_rc" = 137 ] && _rc=124
+    # 143: busybox reports the signal it sent instead of 124. 137: the command ignored
+    # the polite signal and had to be killed.
+    case "$_rc" in 137|143) _rc=124 ;; esac
     return "$_rc"
 }
 
@@ -271,7 +272,7 @@ fail_status() { if [ "$IS_ROOT" = 1 ]; then echo error; else echo degraded; fi; 
 # The command to execute is passed as remaining args after a '--' marker.
 run_step() {
     _action="$1"; _disp="$2"; _target="$3"; _cat="$4"; shift 4
-    _dir=$(dirname "$_target"); [ -d "$_dir" ] || mkdir -p "$_dir" 2>/dev/null
+    _dir="${_target%/*}"; [ -d "$_dir" ] || mkdir -p "$_dir" 2>/dev/null
     _t0=$(date '+%s'); _status='ok'; _msg=''; _exit=0
     if ! has_room 0; then
         manifest "$_action" "$_disp" - "$_cat" - 0 '' 0 error 'not enough free space at the destination'
@@ -331,7 +332,7 @@ copy_artifact() {
         return 0
     fi
     _target="$OUT_ROOT/[root]${_src}"
-    _dir=$(dirname "$_target"); mkdir -p "$_dir" 2>/dev/null
+    _dir="${_target%/*}"; mkdir -p "$_dir" 2>/dev/null
     _status='ok'; _msg=''; _exit=0
     timed "$COPY_TIMEOUT" cp -p "$_src" "$_target" 2>>"$LOGFILE" || {
         _exit=$?; _status=$(fail_status); _msg="cp exit $_exit"
@@ -511,7 +512,8 @@ collect_volatile() {
           cwd=$(readlink "$p/cwd" 2>/dev/null | tr "\n\t" "  ")
           cmd=$(tr "\000\n\t" "   " < "$p/cmdline" 2>/dev/null)
           [ -n "$exe$cmd" ] && printf "PID=%s EXE=%s CWD=%s CMD=%s\n" "$pid" "$exe" "$cwd" "$cmd"
-        done'
+        done
+        true'
 
     # --- Network ---
     if have ss; then run_step network 'ss -tunap' "$LR/network/connections.txt" volatile ss -tunap
@@ -600,7 +602,7 @@ claim() { ( set -C; : > "$1" ) 2>/dev/null; }
 # Pack the collection into a single .tar.gz and hash it (outer chain-of-custody seal). The
 # working folder is only ever deleted after the archive has been read back and matched.
 compress_collection() {
-    _parent=$(dirname "$OUT_ROOT"); _leaf=$(basename "$OUT_ROOT")
+    _parent="${OUT_ROOT%/*}"; _leaf="${OUT_ROOT##*/}"
     _archive="$OUT_ROOT.tar.gz"
     FREE_KB=$(free_kb); _since=0
     # Worst case the archive is as large as the folder.

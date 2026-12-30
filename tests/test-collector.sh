@@ -86,6 +86,11 @@ check 'a sparse giant is skipped and recorded' has "$M" 'sparse file: 3221225472
 check 'names with spaces' [ -f "$R/tree/sub/a b.txt" ]
 check 'UTF-8 names are kept as they are' has "$M" "$(printf 'caf\303\251')"
 check 'an invalid UTF-8 name is still copied' [ -f "$R/tree/$(printf 'bad\377name')" ]
+[ -f "$R/tree/$(printf 'bad\377name')" ] || {
+    echo "::error::manifest: $(grep 'bad.name' "$M")"
+    echo "::error::log: $(grep -a -i -e 'bad' "$D/collection.log" | head -n 3 | tr '\n' ' ')"
+    echo "::error::tree: $(find "$R/tree" | od -c | grep -a 'b   a   d' | head -n 2) $(cp --version | head -n 1)"
+}
 check 'a name with a line break is not lost silently' has "$M" 'line break'
 if [ "$(id -u)" != 0 ]; then
     check 'an unreadable folder is recorded' has "$M" 'tree_unreadable'
