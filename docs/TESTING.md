@@ -103,9 +103,9 @@ shell, and also **real runs with full privileges on disposable machines**:
 | Job | What runs |
 |---|---|
 | `hashes`, `catalog`, `shellcheck` | the static checks |
-| `linux`, `linux-appliance`, `macos`, `windows` | the safe suites |
+| `linux`, `linux-appliance`, `windows` | the safe suites |
 | `linux-real-run` | `--all --profile full` as root, then `tests/contract.py` with Artifact Engine |
-| `macos-real-run` | the default collection as root |
+| `macos` | the safe suite and the default collection as root |
 | `freebsd` | the safe suite and `--all --profile full` as root, in a virtual machine |
 | `windows-real-run` | `-Vss` in PowerShell 5.1, and `-All -Profile full -Vss` in 7 |
 
@@ -119,7 +119,9 @@ curl -s "https://api.github.com/repos/MarcBernaldo/Artifact-extract/check-runs/<
 
 Each failed check leaves an annotation with its name, so the third call is usually enough. Full
 logs need a signed-in user. A job is good only if its `conclusion` is `success`; `null` means it
-has not finished. macOS machines may be queued for several minutes. Without a token the API allows
+has not finished. macOS machines are scarce: a job may be queued
+for a long time, and is dropped with `The job was not acquired by Runner` if none is free. That is
+not a failure of the code, and it is not a pass either: run it again. Without a token the API allows
 60 calls an hour, so do not poll it in a tight loop.
 
 ## 5. Real runs on real machines

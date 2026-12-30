@@ -70,21 +70,18 @@ jobs:
       - run: docker run --rm -v "$PWD:/w:ro" alpine:3 sh -c 'sh /w/tests/probe-esxi.sh /tmp/probe && grep -A99 relies /tmp/probe/report.txt && tail -n 1 /tmp/probe/report.txt | grep -q End'
 
   # sh here is bash in POSIX mode; dash comes with the system too.
+  # One job for everything: these machines are scarce, and a job that waits too long is dropped.
   macos:
     runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - run: sh tests/test-collector.sh sh
       - if: always()
         run: sh tests/test-collector.sh dash
-
-  # They come with several versions of Xcode, millions of files for the bodyfile to list.
-  macos-real-run:
-    runs-on: macos-latest
-    timeout-minutes: 50
-    steps:
-      - uses: actions/checkout@v5
+      # They come with several versions of Xcode, millions of files for the bodyfile to list.
       - name: Collect as root and check the result
+        if: always()
         run: |
           rc=0; sudo sh artifact-extract.sh --case CI --operator ci --output /tmp/out || rc=$?
           sudo chown -R "$USER" /tmp/out
