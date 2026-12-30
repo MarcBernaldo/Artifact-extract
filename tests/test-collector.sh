@@ -346,20 +346,27 @@ run procfull --profile full; Q="$D/live_response/process"
 check 'full also keeps deleted files of any kind' has "$Q/proc/104/recovered_fd_4" 'last lines'
 check '... and the whole environment' has "$Q/proc/101/environ.txt" '^SECRET='
 
-H="$T/bin"; mkdir -p "$H"; echo one > "$H/a|b c"; echo two > "$H/plain"; echo big > "$H/big"; : > "$H/pipe"
+H="$T/bin"; mkdir -p "$H"; echo one > "$H/a|b c"; echo two > "$H/plain"; echo big > "$H/big"; : > "$H/pipe"; echo new > "$H/new"
 cat > "$T/bf" <<BODY
 0|$H/a|b c|1|-rwxr-xr-x|0|0|4|1|1|1|0
 0|$H/plain|2|-rw-r--r--|0|0|4|1|1|1|0
 0|$H/big|3|-rwxr-xr-x|0|0|999999999999|1|1|1|0
+0|$H/new|6|-rwxr-xr-x|0|0|4|1|1|20|0
 0|$H|4|drwxr-xr-x|0|0|4096|1|1|1|0
 0|$H/vanished|5|-rwsr-xr-x|0|0|4|1|1|1|0
 BODY
 # shellcheck disable=SC2016
 build 'mkdir "$OUT_ROOT/bodyfile"; cp '"'$T/bf'"' "$OUT_ROOT/bodyfile/bodyfile.txt"; hash_executables; rm "$OUT_ROOT/bodyfile/bodyfile.txt"' "$T/hash-artifact-extract.sh"
 run hash --profile full
-check 'the executables on the disk are hashed, and only them' eq "$(cat "$D/hash_executables/hash_executables.sha256")" "$(sum_of "$H/a|b c")  $H/a|b c"
+check 'the executables on the disk are hashed, the newest first, and only them' eq "$(cat "$D/hash_executables/hash_executables.sha256")" "$(sum_of "$H/new")  $H/new
+$(sum_of "$H/a|b c")  $H/a|b c"
 check '... and one that has gone is not a failure' hasnt "$M" '"status":"error"'
 cp "$T/hash-artifact-extract.sh" "$T/hashquick-artifact-extract.sh"
+# shellcheck disable=SC2016
+build 'STEP_TIMEOUT=1; PARTIAL_OK=1; run_step late x "$OUT_ROOT/late.txt" disk sh -c "echo part; sleep 20"' "$T/late-artifact-extract.sh"
+run late
+check 'running out of time keeps what there was, and says so' has "$M" '"status":"degraded".*stopped after 1s'
+check '... with exit code 2' eq "$RC" 2
 run hashquick
 check 'and not in the quick profile' eq "$(find "$D" -name 'hash_executables*' | wc -l | tr -d ' ')" 0
 

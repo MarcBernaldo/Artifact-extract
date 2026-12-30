@@ -76,7 +76,8 @@ if ($f) {
     Write-Host "        $($f.Length) bytes"
 }
 else { Assert-That (@($entries | Where-Object { $_.command -like '*$UsnJrnl*' -and $_.message -like '*no change journal*' }).Count -gt 0) 'no $J, and the manifest says why' }
-Assert-That (@(Find-Collected '\ServiceProfiles\NetworkService\NTUSER.DAT').Count -eq 1) 'the registry of the accounts of services'
+$f = @(Find-Collected '\ServiceProfiles\NetworkService\NTUSER.DAT' | Where-Object { $_.FullName.StartsWith((Join-Path $root 'C\'), [StringComparison]::OrdinalIgnoreCase) })
+Assert-That ($f.Count -eq 1) 'the registry of the accounts of services' "($($f.Count))"
 if (Test-Path -LiteralPath (Join-Path $root 'volatile')) {
     $v = Join-Path $root 'volatile'
     $p = @(Import-Csv (Join-Path $v 'process_details.csv'))

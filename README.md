@@ -156,7 +156,8 @@ On Linux, a program that runs from a deleted file or only from memory (`memfd`) 
 `--profile full`, deleted files of any kind that are still open are kept too, and also the whole
 environment of each process, which may hold passwords; `quick` keeps only variables such as
 `LD_PRELOAD`. `hash_running_processes.sha256` has the hash of every running program, and
-`hash_executables/` (only `full`) of every executable on the disk.
+`hash_executables/` (only `full`) of every executable on the disk, the last changed first and for
+ten minutes at most.
 
 ## Remote access and copies to the outside
 

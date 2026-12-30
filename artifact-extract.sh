@@ -7,7 +7,7 @@
 # POSIX sh (no bashisms) so it runs on busybox/dash appliances too.
 # Run as root for full coverage; degrades gracefully otherwise.
 
-COLLECTOR_VERSION='0.7.3'
+COLLECTOR_VERSION='0.7.4'
 
 # --- Hostile environment ------------------------------------------------------------
 # The collection holds /etc/shadow: nothing written here may be readable by anyone else.
@@ -43,7 +43,7 @@ COPYFILE_DISABLE=1; export COPYFILE_DISABLE
 STEP_TIMEOUT=300          # seconds any single command may take
 COPY_TIMEOUT=900          # ... and any single file copy
 BODYFILE_TIMEOUT=1800     # ... and listing the whole filesystem
-HASH_TIMEOUT=1800         # ... and hashing the executables on the disk
+HASH_TIMEOUT=600          # ... and hashing the executables on the disk
 HASH_MAX_MB=100           # ... of which larger ones are left out
 RECOVER_MAX_MB=256        # largest file taken from the memory of a process
 JOURNAL_MAX_MB=1024       # raw journal kept by the quick profile, newest first
@@ -362,6 +362,7 @@ check_disk_access() {
 PROTECTED=''              # an exit code meaning that, for the step that sets it
 # run_step <action> <command-display> <target-abs> <category> : runs $CMD producing target
 # The command to execute is passed as remaining args after a '--' marker.
+PARTIAL_OK=''
 run_step() {
     _action="$1"; _disp="$2"; _target="$3"; _cat="$4"; shift 4
     _dir="${_target%/*}"; [ -d "$_dir" ] || mkdir -p "$_dir" 2>/dev/null
@@ -374,6 +375,8 @@ run_step() {
     timed "$STEP_TIMEOUT" "$@" >"$_target" 2>>"$LOGFILE" || {
         _exit=$?; _status=$(fail_status); _msg="exit code $_exit"
         [ "$_exit" = 124 ] && _msg="stopped after ${STEP_TIMEOUT}s; the output is partial"
+        # For a step where a part is worth having, running out of time is not a failure.
+        [ "$_exit" = 124 ] && [ -n "$PARTIAL_OK" ] && { _status=degraded; INCOMPLETE=1; }
         [ "$_exit" = "$PROTECTED" ] && { _status=degraded; _msg='some folders are protected by the system and could not be read; collection.log has their names'; }
     }
     _bytes=0; _sha=''
@@ -1618,11 +1621,13 @@ hash_executables() {
         return 0
     fi
     log 'Hashing the executables on the disk'
-    # A name may have a | in it, so the fields are counted from the end.
+    # A name may have a | in it, so the fields are counted from the end. The last ones to
+    # change go first: on a large disk there may not be time for all.
     awk -F'|' -v max=$(( HASH_MAX_MB * 1048576 )) '
         $(NF-7) ~ /^-.*[xst]/ && $(NF-4) > 0 && $(NF-4) <= max {
-            name = $2; for (i = 3; i <= NF - 9; i++) name = name "|" $i; print name }' "$_bf" >"$LIST" 2>>"$LOGFILE"
-    _limit_was=$STEP_TIMEOUT; STEP_TIMEOUT=$HASH_TIMEOUT
+            name = $2; for (i = 3; i <= NF - 9; i++) name = name "|" $i; print $(NF-1) "\t" name }' "$_bf" 2>>"$LOGFILE" |
+        LC_ALL=C sort -rn | cut -f 2- >"$LIST"
+    _limit_was=$STEP_TIMEOUT; STEP_TIMEOUT=$HASH_TIMEOUT; PARTIAL_OK=1
     export SHA_TOOL
     # Neither a file that has gone nor one that cannot be read is a failure of the step.
     run_step hash_executables "sha256 of every executable up to $HASH_MAX_MB MB" "$OUT_ROOT/hash_executables/hash_executables.sha256" disk sh -c '
@@ -1630,6 +1635,7 @@ hash_executables() {
             [ $# = 0 ] && return
             case "$SHA_TOOL" in
                 sha256sum) sha256sum "$@" ;;
+                sha256) for f do printf "%s  %s\n" "$(sha256 -q "$f")" "$f"; done ;;
                 shasum) shasum -a 256 "$@" ;;
                 openssl) openssl dgst -sha256 -r "$@" | sed "s/ \*/  /" ;;
             esac
@@ -1641,7 +1647,7 @@ hash_executables() {
             [ $# -lt 200 ] || { some "$@"; set --; }
         done 4<"$list"
         some "$@"; true' sh "$LIST"
-    STEP_TIMEOUT=$_limit_was; rm -f "$LIST"
+    STEP_TIMEOUT=$_limit_was; PARTIAL_OK=''; rm -f "$LIST"
 }
 
 # capture_containers <docker|podman> : what the runtime says about its containers.
