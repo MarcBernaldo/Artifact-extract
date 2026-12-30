@@ -4,34 +4,9 @@
   attack: []
   parser: [art_machine_info_linux]
 
-- id: lin_accounts
-  question: Which accounts and groups are there?
-  paths: [/etc/passwd, /etc/group]
-  attack: [T1136.001]
-  parser: [art_users]
-
 - id: lin_passwords
   question: Which accounts have a password, and when was it changed?
   admin: true
   paths: [/etc/shadow, /etc/gshadow]
   attack: [T1003.008]
   parser: null
-
-- id: lin_name_resolution
-  question: Has name resolution been altered?
-  paths: [/etc/hosts, /etc/resolv.conf]
-  attack: [T1565.001]
-  parser: [art_network_config]
-
-- id: lin_sudoers
-  question: Who can become root?
-  paths: [/etc/sudoers, /etc/sudoers.d/]
-  depth: 1
-  attack: [T1548.003]
-  parser: [art_persistence]
-
-- id: lin_ssh_config
-  question: How does the SSH server let people in?
-  paths: [/etc/ssh/sshd_config, /etc/ssh/ssh_config]
-  attack: [T1098.004]
-  parser: [art_persistence]

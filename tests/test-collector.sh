@@ -33,6 +33,16 @@ json_ok() {
 for line in open(sys.argv[1],"rb"): json.loads(line.decode("utf-8"))' "$1"
 }
 
+# The same three questions, asked the way each system wants them.
+sum_of() {
+    if command -v sha256sum >/dev/null 2>&1; then sha256sum < "$1" | cut -d' ' -f1
+    elif command -v sha256 >/dev/null 2>&1; then sha256 -q < "$1"
+    else shasum -a 256 < "$1" | cut -d' ' -f1; fi
+}
+# shellcheck disable=SC2329
+sealed() { [ -s "$1" ] && [ "$(cut -d' ' -f1 "$1")" = "$(sum_of "$2")" ]; }     # <seal> <file>
+if stat -c %Y / >/dev/null 2>&1; then mtime() { stat -c %Y "$1"; }; else mtime() { stat -f %m "$1"; }; fi
+
 # The collector with $1 as its disk module, written to $2.
 build() {
     awk -v body="$1" '/^#  Main$/ { print "#"; print "collect_disk() { " body "; }"; print "collect_volatile() { :; }"; print "collect_bodyfile() { :; }" } { print }' \
@@ -64,7 +74,9 @@ ln -s /dev/zero "$S/endless"
 echo a > "$S/tree/sub/a b.txt"
 echo secret > "$S/tree/denied/x"
 echo accent > "$S/tree/$(printf 'caf\303\251')"
-echo bytes > "$S/tree/$(printf 'bad\377name')"
+# Some filesystems (APFS) refuse such a name, and then there is nothing to test.
+BAD_NAME="$(printf 'bad\377name')"
+{ echo bytes > "$S/tree/$BAD_NAME"; } 2>/dev/null; [ -f "$S/tree/$BAD_NAME" ] || BAD_NAME=''
 echo quote > "$S/tree/q\"uo\\te"
 echo newline > "$S/tree/$(printf 'two\nlines')"
 chmod 000 "$S/tree/denied"
@@ -85,7 +97,7 @@ check 'an empty source is not ok' has "$M" '"bytes":0,"sha256":null.*"status":"d
 check 'a sparse giant is skipped and recorded' has "$M" 'sparse file: 3221225472 bytes'
 check 'names with spaces' [ -f "$R/tree/sub/a b.txt" ]
 check 'UTF-8 names are kept as they are' has "$M" "$(printf 'caf\303\251')"
-check 'an invalid UTF-8 name is still copied' [ -f "$R/tree/$(printf 'bad\377name')" ]
+[ -z "$BAD_NAME" ] || check 'an invalid UTF-8 name is still copied' [ -f "$R/tree/$BAD_NAME" ]
 check 'a name with a line break is not lost silently' has "$M" 'line break'
 if [ "$(id -u)" != 0 ]; then
     check 'an unreadable folder is recorded' has "$M" 'tree_unreadable'
@@ -94,13 +106,13 @@ check 'exit code 2 when something is missing' eq "$RC" 2
 check 'no scratch files in the collection' [ ! -e "$D/.work" ]
 
 echo 'Seals and permissions'
-check 'manifest seal' sh -c "cd '$D' && sha256sum -c manifest.sha256 >/dev/null 2>&1"
-check 'archive seal' sh -c "cd '$OUT' && sha256sum -c ./*.sha256 >/dev/null 2>&1"
+check 'manifest seal' sealed "$D/manifest.sha256" "$M"
+check 'archive seal' sealed "$ARCHIVE.sha256" "$ARCHIVE"
 # shellcheck disable=SC2012  # the mode of a known file
 check 'the archive is private' eq "$(ls -l "$ARCHIVE" | cut -c1-10)" '-rw-------'
 
 check 'metadata says how the run ended' has "$D/metadata.json" '"outcome": "complete"'
-check '... and is sealed by the last line of the manifest' sh -c "tail -n 1 '$M' | grep -q \"collection_end.*$(sha256sum < "$D/metadata.json" | cut -d' ' -f1)\""
+check '... and is sealed by the last line of the manifest' sh -c "tail -n 1 '$M' | grep -q \"collection_end.*$(sum_of "$D/metadata.json")\""
 
 echo 'Environment'
 # shellcheck disable=SC2016  # expanded by the generated script
@@ -157,16 +169,18 @@ TZ=UTC-5 run order
 B="$D/bodyfile/bodyfile.txt"
 check 'without flags, volatile and then disk' eq "$(sed -n 's/.*"action":"\([a-z_]*\)".*"category":"\([a-z]*\)".*/\1:\2/p' "$M" | head -n 3 | tr '\n' ' ')" 'live:volatile bodyfile:disk file_copy:disk '
 check 'bodyfile has a line per file, eleven fields' eq "$(grep -c '^0|.*|[0-9]*|[-a-z]*|[0-9]*|[0-9]*|[0-9]*|[0-9]*|[0-9]*|[0-9]*|[0-9]*$' "$B")" "$(wc -l < "$B" | tr -d ' ')"
-check '... with the right modification time' has "$B" "/a|b|.*|$(stat -c %Y "$S/body/a|b" 2>/dev/null)|"
+check '... with the right modification time' has "$B" "/a|b|.*|$(mtime "$S/body/a|b")|"
 check '... links themselves, even dangling' has "$B" 'dangling.*|l'
 check '... and nothing under an excluded mount' hasnt "$B" 'inside'
 check 'a line break in a name cannot forge a line' has "$B" 'x?0|forged|'
-_when=$(TZ=UTC0 stat -c %y "$S/body/a|b" | cut -c1-16 | tr ' ' T)
+# 'touch' took it as local time.
+_when=$(python3 -c 'import sys,time; print(time.strftime("%Y-%m-%dT%H:%M", time.gmtime(int(sys.argv[1]))))' "$(mtime "$S/body/a|b")" 2>/dev/null) || _when='2020-01-0.T..:04'
 check 'the manifest has the source times, in UTC' has "$M" "\"source_modified_utc\":\"$_when:05.*Z\""
 check '... and when each step began' eq "$(grep -vc '"start_utc":"20' "$M")" 0
 check 'the hash to write down is on the screen' has "$T/order.log" "SHA-256: $(cut -c1-64 "$ARCHIVE.sha256")"
 unset MOUNTS
 
+if [ -r /proc/uptime ]; then
 # A clock set back an hour half-way, with a date command that lies.
 mkdir "$T/clockbin"
 cat > "$T/clockbin/date" <<'DATE'
@@ -181,6 +195,28 @@ sed "s#^PATH=.*#PATH=\"$T/clockbin:\$PATH\"#" "$T/tmp-clock" > "$T/clock-artifac
 MOVED="$T/moved"; export MOVED
 run clock
 check 'a change of the clock is recorded, once' eq "$(grep -c '"action":"clock_change"' "$M")" 1
+fi
+
+echo 'Mounted filesystems'
+# As macOS and FreeBSD write them, spaces and brackets included.
+{
+    sed -n '/^list_mounts() {/,/^}/p' "$COLLECTOR" | sed 's#/proc/mounts#/nonexistent#g'
+    cat <<'MOUNT'
+WORK=$1
+mount() { cat <<'LINES'
+/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)
+devfs on /dev (devfs, local, nobrowse)
+//me@nas/Case Files on /Volumes/Case Files (2) (smbfs, nodev, nosuid, mounted by me)
+zroot/usr/home on /usr/home (zfs, local, noatime, nfsv4acls)
+fdescfs on /dev/fd (fdescfs)
+LINES
+}
+list_mounts
+MOUNT
+} > "$T/mounts.sh"
+# shellcheck disable=SC2086
+$SH_UNDER_TEST "$T/mounts.sh" "$T"
+check 'are read from mount where there is no /proc' eq "$(cut -f1,2 "$T/mounts" | tr '\t\n' '=;')" 'apfs=/;devfs=/dev;smbfs=/Volumes/Case Files (2);zfs=/usr/home;fdescfs=/dev/fd;'
 
 echo 'Catalog'
 # What the disk module asks for, with everything that touches a disk replaced, against what
@@ -188,27 +224,35 @@ echo 'Catalog'
 HOMES="$T/homes"; mkdir -p "$HOMES/one/.ssh" "$HOMES/t[w]o"; : > "$HOMES/one/.ssh/id.pub"; : > "$HOMES/t[w]o/.bashrc"
 # shellcheck disable=SC2016  # expanded by the generated script
 {
-    sed -n '/^catalog() {/,/^}/p; /^collect_entry() {/,/^}/p; /^collect_disk() {/,/^}/p' "$COLLECTOR" |
-        sed 's#in /root /home/\*#in "$HOMES"/*#'
+    sed -n '/^catalog() {/,/^}/p; /^collect_entry() {/,/^}/p; /^collect_disk() {/,/^}/p' "$COLLECTOR"
     cat <<'REQUESTS'
 log() { :; }
 manifest() { :; }
 reachable() { :; }
 have() { false; }
 copy_journal() { echo journal; }
+check_disk_access() { :; }
 copy_artifact() { echo "file $1"; cat >/dev/null; }     # as greedy as a command can be
 copy_tree() { d=$1; n=$2; shift 2; echo "tree $d $n $*"; }
-OUT_ROOT=/nonexistent; PROFILE=quick
+OUT_ROOT=/nonexistent; PROFILE=quick; HOME_DIRS="$HOMES/*"; OS=$1
 for IS_ROOT in 1 0; do collect_disk </dev/null | sed "s/^/root=$IS_ROOT | /; s/ *\$//"; done
 REQUESTS
 } > "$T/requests.sh"
 export HOMES
 # shellcheck disable=SC2086
-$SH_UNDER_TEST "$T/requests.sh" | sed "s#$HOMES/one#HOME#" | sort > "$T/asked"
+$SH_UNDER_TEST "$T/requests.sh" linux | sed "s#$HOMES/one#HOME#" | sort > "$T/asked"
 sort "$HERE/baseline/linux.txt" > "$T/wanted"
 _lost=$(grep -vxF -f "$T/asked" "$T/wanted")
 check 'nothing that version 0.4 collected is missing' eq "$_lost" ''
 echo "        $(grep -v 'homes/t\[w\]o' "$T/asked" | grep -vcxF -f "$T/wanted") request(s) since then"
+for _os in macos freebsd; do
+    # shellcheck disable=SC2086
+    $SH_UNDER_TEST "$T/requests.sh" "$_os" | sed "s#$HOMES/one#HOME#" > "$T/asked-$_os"
+    check "$_os has its own list, and not that of Linux" hasnt "$T/asked-$_os" 'systemd'
+    check '... with what every Unix has' has "$T/asked-$_os" 'root=1 | file HOME/.bash_history'
+done
+check 'paths with spaces stay whole' has "$T/asked-macos" 'root=1 | file HOME/Library/Application Support/Knowledge/knowledgeC.db$'
+check 'and what macOS keeps is on its list only' eq "$(grep -c LaunchDaemons "$T/asked" "$T/asked-freebsd" "$T/asked-macos" | sed 's/.*://' | tr '\n' ' ')" '0 0 2 '
 check 'a home with pattern characters in its name is taken literally' has "$T/asked" 'file .*/t\[w\]o/.bashrc'
 
 echo 'Archive verification'
@@ -244,7 +288,7 @@ for d in "$OUT"/*/; do D="${d%/}"; done
 check 'stops at once' [ $((_t1 - _t0)) -lt 10 ]
 check 'records the interruption' has "$D/collection_manifest.ndjson" 'collection_interrupted'
 check 'metadata says it was interrupted' has "$D/metadata.json" '"outcome": "interrupted"'
-check 'seals what there is' sh -c "cd '$D' && sha256sum -c manifest.sha256 >/dev/null 2>&1"
+check 'seals what there is' sealed "$D/manifest.sha256" "$D/collection_manifest.ndjson"
 check 'exit code 2' eq "$RC" 2
 
 echo 'Arguments'

@@ -1,0 +1,106 @@
+- id: bsd_boot_config
+  question: What starts at boot, and which kernel modules are loaded?
+  paths:
+    - '/etc/rc.conf'
+    - '/etc/rc.conf.local'
+    - '/etc/rc.conf.d/'
+    - '/usr/local/etc/rc.d/'
+    - '/boot/loader.conf'
+    - '/boot/loader.conf.local'
+    - '/boot/loader.conf.d/'
+    - '/etc/sysctl.conf'
+    - '/etc/sysctl.conf.local'
+  depth: 2
+  attack: [T1037.004, T1547.006]
+  parser: null
+
+- id: bsd_cron_at
+  question: Which jobs are scheduled with cron or at?
+  admin: true
+  paths:
+    - '/var/cron/'
+    - '/usr/local/etc/cron.d/'
+    - '/var/at/jobs/'
+  depth: 2
+  attack: [T1053.003, T1053.002]
+  parser: null
+
+- id: bsd_periodic
+  question: What runs every day, week and month?
+  paths:
+    - '/etc/periodic.conf'
+    - '/etc/periodic.conf.local'
+    - '/etc/periodic/'
+    - '/usr/local/etc/periodic/'
+  depth: 2
+  attack: [T1053.003]
+  parser: null
+
+- id: bsd_devd
+  question: What runs when a device is connected?
+  paths:
+    - '/etc/devd.conf'
+    - '/etc/devd/'
+    - '/usr/local/etc/devd/'
+  depth: 1
+  attack: [T1546]
+  parser: null
+
+- id: bsd_libmap
+  question: Are libraries being replaced by others?
+  paths:
+    - '/etc/libmap.conf'
+    - '/usr/local/etc/libmap.d/'
+  depth: 1
+  attack: [T1574.006]
+  parser: null
+
+- id: bsd_privileges
+  question: Who can become root, from software installed as a package?
+  admin: true
+  paths:
+    - '/usr/local/etc/sudoers'
+    - '/usr/local/etc/sudoers.d/'
+    - '/usr/local/etc/doas.conf'
+  depth: 1
+  attack: [T1548.003]
+  parser: null
+
+- id: bsd_pam_packages
+  question: Has authentication been altered in software installed as a package?
+  paths:
+    - '/usr/local/etc/pam.d/'
+  depth: 1
+  attack: [T1556.003]
+  parser: null
+
+- id: bsd_firewall_rules
+  question: Which rules does the firewall load?
+  paths:
+    - '/etc/pf.conf'
+    - '/etc/ipfw.rules'
+    - '/etc/ipf.rules'
+  attack: [T1562.004]
+  parser: null
+
+- id: bsd_jails
+  question: Which jails are defined?
+  paths:
+    - '/etc/jail.conf'
+    - '/etc/jail.conf.d/'
+  depth: 1
+  attack: [T1610]
+  parser: null
+
+- id: bsd_shell_files
+  question: What runs when each user opens a shell, and what did they type? The shells of FreeBSD.
+  paths:
+    - '/etc/csh.cshrc'
+    - '/etc/csh.login'
+    - '%user%/.cshrc'
+    - '%user%/.tcshrc'
+    - '%user%/.login'
+    - '%user%/.shrc'
+    - '%user%/.history'
+  attack: [T1546.004, T1070.003]
+  parser: null

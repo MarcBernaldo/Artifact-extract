@@ -1,28 +1,28 @@
-- id: lin_authorized_keys
+- id: nix_authorized_keys
   question: Which keys can log in as each user?
   paths: ['%user%/.ssh/authorized_keys', '%user%/.ssh/authorized_keys2']
   attack: [T1098.004]
   parser: [art_authorized_keys]
 
-- id: lin_ssh_client
+- id: nix_ssh_client
   question: Where has each user connected to over SSH, and with which keys?
   paths: ['%user%/.ssh/known_hosts', '%user%/.ssh/config', '%user%/.ssh/*.pub']
   attack: [T1021.004]
   parser: [art_known_hosts]
 
-- id: lin_shell_startup
+- id: nix_shell_startup
   question: What runs when each user opens a shell?
   paths: ['%user%/.bashrc', '%user%/.bash_profile', '%user%/.profile', '%user%/.bash_logout', '%user%/.zshrc', '%user%/.zprofile']
   attack: [T1546.004]
   parser: [art_persistence]
 
-- id: lin_shell_history
+- id: nix_shell_history
   question: What did each user type?
   paths: ['%user%/.bash_history', '%user%/.zsh_history', '%user%/.sh_history']
   attack: [T1059.004, T1070.003]
   parser: [art_shell_history]
 
-- id: lin_app_history
+- id: nix_app_history
   question: What did each user do inside editors, interpreters and database clients?
   paths: ['%user%/.python_history', '%user%/.mysql_history', '%user%/.psql_history', '%user%/.viminfo', '%user%/.lesshst']
   attack: [T1059]

@@ -1,0 +1,14 @@
+- id: nix_logs
+  question: Who logged on, what ran and what failed? Everything under /var/log, rotated files included.
+  paths: [/var/log/]
+  depth: 8
+  exclude: '/var/log/journal/*'
+  attack: [T1078, T1070.002]
+  parser: [art_log_auth, art_log_syslog, art_log_cron, art_log_auditd, art_log_pkg, art_log_other, art_logins, art_web_access, art_web_errors]
+
+- id: nix_bodyfile
+  question: Which files exist, with which times, owner and permissions?
+  kind: builtin
+  paths: [/]
+  attack: [T1070.006]
+  parser: [art_bodyfile]

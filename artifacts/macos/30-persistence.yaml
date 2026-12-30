@@ -1,0 +1,70 @@
+- id: mac_launchd
+  question: What does launchd start, for the system and for each user?
+  paths:
+    - '/Library/LaunchDaemons/'
+    - '/Library/LaunchAgents/'
+    - '%user%/Library/LaunchAgents/'
+  depth: 1
+  filter: ['*.plist']
+  attack: [T1543.001, T1543.004]
+  parser: null
+
+- id: mac_login_items
+  question: Which items were allowed to open at login or in the background?
+  paths:
+    - '/var/db/com.apple.backgroundtaskmanagement/'
+    - '%user%/Library/Application Support/com.apple.backgroundtaskmanagementagent/backgrounditems.btm'
+  depth: 1
+  attack: [T1547.015]
+  parser: null
+
+- id: mac_cron_at
+  question: Which jobs are scheduled with cron or at?
+  admin: true
+  paths:
+    - '/var/at/tabs/'
+    - '/var/at/jobs/'
+  depth: 1
+  attack: [T1053.003, T1053.002]
+  parser: null
+
+- id: mac_periodic
+  question: What runs every day, week and month, or on a system event?
+  paths:
+    - '/etc/periodic/'
+    - '/etc/periodic.conf'
+    - '/etc/emond.d/'
+    - '/Library/StartupItems/'
+  depth: 3
+  attack: [T1053.003, T1546.014]
+  parser: null
+
+- id: mac_firewall_rules
+  question: Has the packet filter been altered?
+  paths:
+    - '/etc/pf.conf'
+    - '/etc/pf.anchors/'
+  depth: 1
+  attack: [T1562.004]
+  parser: null
+
+- id: mac_managed_preferences
+  question: Which settings were forced on this Mac by a configuration profile?
+  paths:
+    - '/Library/Managed Preferences/'
+  depth: 2
+  attack: [T1176]
+  parser: null
+
+- id: mac_privacy_permissions
+  question: Which programs may read the disk, the screen, the keyboard or the camera?
+  admin: true
+  paths:
+    - '/Library/Application Support/com.apple.TCC/TCC.db'
+    - '/Library/Application Support/com.apple.TCC/TCC.db-wal'
+    - '/Library/Application Support/com.apple.TCC/TCC.db-shm'
+    - '%user%/Library/Application Support/com.apple.TCC/TCC.db'
+    - '%user%/Library/Application Support/com.apple.TCC/TCC.db-wal'
+    - '%user%/Library/Application Support/com.apple.TCC/TCC.db-shm'
+  attack: [T1548.006]
+  parser: null

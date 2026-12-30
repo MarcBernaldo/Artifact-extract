@@ -1,24 +1,3 @@
-- id: lin_cron
-  question: Which jobs are scheduled, and what do they run?
-  paths:
-    - /etc/crontab
-    - /etc/cron.d/
-    - /etc/cron.hourly/
-    - /etc/cron.daily/
-    - /etc/cron.weekly/
-    - /etc/cron.monthly/
-    - /var/spool/cron/
-    - /var/spool/cron/crontabs/
-  depth: 2
-  attack: [T1053.003]
-  parser: [art_tasks_linux]
-
-- id: lin_cron_access
-  question: Who may schedule jobs?
-  paths: [/etc/cron.allow, /etc/cron.deny]
-  attack: [T1053.003]
-  parser: null
-
 - id: lin_systemd_units
   question: Which services and timers start on their own?
   paths: [/etc/systemd/system/, /lib/systemd/system/, /usr/lib/systemd/system/, /etc/systemd/user/]
@@ -27,25 +6,11 @@
   attack: [T1543.002, T1053.006]
   parser: [art_persistence, art_tasks_linux]
 
-- id: lin_boot_scripts
-  question: What runs at boot, outside systemd?
-  paths: [/etc/rc.local, /etc/init.d/, /etc/rc.d/]
-  depth: 1
-  attack: [T1037.004]
-  parser: [art_persistence]
-
 - id: lin_preload
   question: Is a library forced into every process? Any entry in ld.so.preload is a strong sign of a rootkit.
   paths: [/etc/ld.so.preload, /etc/ld.so.conf.d/]
   depth: 1
   attack: [T1574.006]
-  parser: [art_persistence]
-
-- id: lin_login_hooks
-  question: What runs when somebody logs in, and has authentication been altered?
-  paths: [/etc/profile, /etc/bash.bashrc, /etc/profile.d/, /etc/update-motd.d/, /etc/pam.d/]
-  depth: 1
-  attack: [T1546.004, T1556.003]
   parser: [art_persistence]
 
 - id: lin_pam_modules

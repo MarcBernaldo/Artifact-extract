@@ -1,0 +1,68 @@
+- id: mac_quarantine
+  question: What was downloaded, with which program and from where?
+  paths:
+    - '%user%/Library/Preferences/com.apple.LaunchServices.QuarantineEventsV2'
+    - '%user%/Library/Preferences/com.apple.LaunchServices.QuarantineEventsV2-wal'
+    - '%user%/Library/Preferences/com.apple.LaunchServices.QuarantineEventsV2-shm'
+  attack: [T1553.001, T1204.002]
+  parser: null
+
+- id: mac_app_usage
+  question: Which applications did each user have in front, and when?
+  admin: true
+  paths:
+    - '%user%/Library/Application Support/Knowledge/knowledgeC.db'
+    - '%user%/Library/Application Support/Knowledge/knowledgeC.db-wal'
+    - '%user%/Library/Application Support/Knowledge/knowledgeC.db-shm'
+    - '/var/db/CoreDuet/Knowledge/knowledgeC.db'
+    - '/var/db/CoreDuet/Knowledge/knowledgeC.db-wal'
+    - '/var/db/CoreDuet/Knowledge/knowledgeC.db-shm'
+  attack: [T1204]
+  parser: null
+
+- id: mac_recent_items
+  question: Which files, applications and servers did each user open?
+  paths:
+    - '%user%/Library/Application Support/com.apple.sharedfilelist/'
+  depth: 2
+  filter: ['*.sfl', '*.sfl2', '*.sfl3', '*.sfl4']
+  attack: [T1005, T1021]
+  parser: null
+
+- id: mac_zsh_sessions
+  question: What did each user type, in each window of the terminal?
+  paths:
+    - '%user%/.zsh_sessions/'
+  depth: 1
+  attack: [T1059.004]
+  parser: null
+
+- id: mac_safari_history
+  question: Which sites did each user visit, and what did they download?
+  admin: true
+  paths:
+    - '%user%/Library/Safari/History.db'
+    - '%user%/Library/Safari/History.db-wal'
+    - '%user%/Library/Safari/History.db-shm'
+    - '%user%/Library/Safari/Downloads.plist'
+  attack: [T1189, T1566.002]
+  parser: null
+
+- id: mac_chromium_history
+  question: The same, in Chrome and Edge.
+  paths:
+    - '%user%/Library/Application Support/Google/Chrome/'
+    - '%user%/Library/Application Support/Microsoft Edge/'
+  depth: 2
+  filter: ['History', 'History-journal', 'History-wal', 'History-shm']
+  attack: [T1189, T1566.002]
+  parser: null
+
+- id: mac_firefox_history
+  question: The same, in Firefox.
+  paths:
+    - '%user%/Library/Application Support/Firefox/Profiles/'
+  depth: 2
+  filter: ['places.sqlite', 'places.sqlite-wal', 'places.sqlite-shm']
+  attack: [T1189, T1566.002]
+  parser: null

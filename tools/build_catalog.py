@@ -16,14 +16,17 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = {"windows": ROOT / "artifact-extract.ps1", "linux": ROOT / "artifact-extract.sh"}
+PS1, SH = ROOT / "artifact-extract.ps1", ROOT / "artifact-extract.sh"
+# Folder under artifacts/ -> how its ids begin. 'unix' is what the other three have in common.
+SYSTEMS = {"windows": "win", "unix": "nix", "linux": "lin", "macos": "mac", "freebsd": "bsd"}
+TITLES = {"windows": "Windows", "unix": "Every Unix", "linux": "Linux only", "macos": "macOS only", "freebsd": "FreeBSD only"}
 TABLE = ROOT / "docs" / "ARTIFACTS.md"
 BEGIN, END = "# >>> artifact catalog", "# <<< artifact catalog"
-KINDS = {"windows": {"files", "hive", "system_hive", "event_logs", "builtin"}, "linux": {"files", "builtin"}}
+KINDS = {"windows": {"files", "hive", "system_hive", "event_logs", "builtin"}, "unix": {"files", "builtin"}}
 # 'quick' is what every profile includes; the others add to it.
-PROFILES = {"windows": ["quick", "full", "ransomware", "web", "dc"], "linux": ["quick", "full"]}
+PROFILES = {"windows": ["quick", "full", "ransomware", "web", "dc"], "unix": ["quick", "full"]}
 TOKENS = {"windows": ("%system32%", "%systemroot%", "%systemdrive%", "%programdata%", "%user%", "%volume%"),
-          "linux": ("%user%", "/")}
+          "unix": ("%user%", "/")}
 KEYS = {"id", "question", "kind", "profiles", "admin", "history", "paths", "filter", "depth", "exclude", "attack", "parser"}
 REQUIRED = {"id", "question", "paths", "attack", "parser"}
 
@@ -46,12 +49,14 @@ def load(system):
 
 def validate(a, system):
     out = []
+    prefix = SYSTEMS[system]
+    system = "windows" if system == "windows" else "unix"
     if set(a) - KEYS:
         out.append(f"unknown keys {sorted(set(a) - KEYS)}")
     if REQUIRED - set(a):
         return out + [f"missing {sorted(REQUIRED - set(a))}"]
-    if not re.fullmatch(("win" if system == "windows" else "lin") + r"_[a-z0-9_]+", a["id"]):
-        out.append("the id must be win_... or lin_..., in lower case")
+    if not re.fullmatch(prefix + r"_[a-z0-9_]+", a["id"]):
+        out.append(f"the id must be {prefix}_..., in lower case")
     if not str(a["question"]).strip():
         out.append("it answers no question")
     if not all(str(x).isascii() for x in [a["question"], *a["paths"], *a.get("filter", [])]):
@@ -63,8 +68,8 @@ def validate(a, system):
             out.append(f"unknown profile {p}")
     if a.get("history") and system != "windows":
         out.append("only Windows has shadow copies")
-    if ("depth" in a or "exclude" in a) and system != "linux":
-        out.append("depth and exclude are only honoured on Linux")
+    if ("depth" in a or "exclude" in a) and system != "unix":
+        out.append("depth and exclude are only honoured outside Windows")
     if not a["paths"]:
         out.append("no paths")
     sep = "\\" if system == "windows" else "/"
@@ -73,12 +78,12 @@ def validate(a, system):
             out.append(f"{p}: must start with one of {TOKENS[system]}")
         if system == "windows" and "*" in p:
             out.append(f"{p}: wildcards go in filter")
-        if system == "linux" and re.search(r"[\s|'\"`$\\]", p):
+        if system == "unix" and re.search(r"[|'\"`$\\\n]" if "*" not in p else r"[\s|'\"`$\\]", p):
             out.append(f"{p}: character the shell would interpret")
         if a.get("filter") and not p.endswith(sep):
             out.append(f"{p}: a filter needs a folder, ending in {sep}")
     for f in [*a.get("filter", []), a.get("exclude", "")]:
-        if system == "linux" and re.search(r"[\s|'\"`$\\]", f):
+        if system == "unix" and re.search(r"[\s|'\"`$\\]", f):
             out.append(f"{f}: character the shell would interpret")
     for t in a["attack"]:
         if not re.fullmatch(r"T\d{4}(\.\d{3})?", t):
@@ -106,14 +111,14 @@ def render_windows(items):
     return lines + [")"]
 
 
-def render_linux(items):
-    # kind|admin|profiles|depth|filter|exclude|path
+def render_unix(catalogs):
+    # system|kind|admin|profiles|depth|filter|exclude|path
     lines = ["catalog() {", "    cat <<'EOF_CATALOG'"]
-    for a in items:
+    for system, a in [(system, a) for system, items in catalogs.items() for a in items]:
         lines.append(f"# {a['id']}: {a['question']}")
         for p in a["paths"]:
             tree = p.endswith("/")
-            lines.append("|".join(["tree" if tree else "file", "1" if a["admin"] else "0", ",".join(a["profiles"]),
+            lines.append("|".join([system, "tree" if tree else "file", "1" if a["admin"] else "0", ",".join(a["profiles"]),
                                    str(a["depth"]) if tree else "", " ".join(a["filter"]), a["exclude"], p.rstrip("/")]))
     return lines + ["EOF_CATALOG", "}"]
 
@@ -136,7 +141,7 @@ def table(catalogs):
            "nobody reads it yet.", ""]
     for system, items in catalogs.items():
         gaps = sum(1 for a in items if not a["parser"])
-        out += [f"## {system.capitalize()}", "", f"{len(items)} artifacts, {gaps} without a parser.", "",
+        out += [f"## {TITLES[system]}", "", f"{len(items)} artifacts, {gaps} without a parser.", "",
                 "| Artifact | Question | Paths | Profile | Admin | " + ("History | " if system == "windows" else "") + "ATT&CK | Parser |",
                 "|---|---|---|---|---|" + ("---|" if system == "windows" else "") + "---|---|"]
         for a in items:
@@ -161,16 +166,16 @@ def main():
     args = args.parse_args()
 
     catalogs, wrong = {}, []
-    for system in SCRIPTS:
+    for system in SYSTEMS:
         catalogs[system], problems = load(system)
         wrong += problems
     # Every profile offered must do something, and the scripts must accept exactly these.
     used = {p for a in catalogs["windows"] for p in a["profiles"]}
     wrong += [f"profile {p} adds nothing" for p in PROFILES["windows"] if p not in used]
-    ps1, sh = (SCRIPTS[s].read_text(encoding="utf-8") for s in ("windows", "linux"))
+    ps1, sh = (p.read_text(encoding="utf-8") for p in (PS1, SH))
     if "[ValidateSet(" + ", ".join(map(quote, PROFILES["windows"])) + ")]" not in ps1:
         wrong.append("the -Profile values in artifact-extract.ps1 are not the ones here")
-    if 'case "$PROFILE" in ' + "|".join(PROFILES["linux"]) + ")" not in sh:
+    if 'case "$PROFILE" in ' + "|".join(PROFILES["unix"]) + ")" not in sh:
         wrong.append("the --profile values in artifact-extract.sh are not the ones here")
     if args.engine:
         known = {p.stem for p in args.engine.glob("src/artifact_engine/data/parsers/*/*.yaml")}
@@ -179,8 +184,9 @@ def main():
     if wrong:
         sys.exit("\n".join(wrong))
 
-    outputs = {SCRIPTS["windows"]: embed(ps1, render_windows([a for a in catalogs["windows"] if a["kind"] != "builtin"])),
-               SCRIPTS["linux"]: embed(sh, render_linux([a for a in catalogs["linux"] if a["kind"] != "builtin"])),
+    active = {system: [a for a in items if a["kind"] != "builtin"] for system, items in catalogs.items()}
+    outputs = {PS1: embed(ps1, render_windows(active.pop("windows"))),
+               SH: embed(sh, render_unix(active)),
                TABLE: table(catalogs)}
     stale = [p for p, text in outputs.items() if not p.is_file() or p.read_text(encoding="utf-8") != text]
     if args.check and stale:

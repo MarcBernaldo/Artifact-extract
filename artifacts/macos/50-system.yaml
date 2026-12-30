@@ -1,0 +1,51 @@
+- id: mac_os_version
+  question: Which version of macOS is this?
+  paths:
+    - '/System/Library/CoreServices/SystemVersion.plist'
+  attack: []
+  parser: null
+
+- id: mac_accounts
+  question: Which local accounts are there, and when were their passwords changed?
+  admin: true
+  paths:
+    - '/var/db/dslocal/nodes/Default/users/'
+    - '/var/db/dslocal/nodes/Default/groups/admin.plist'
+  depth: 1
+  attack: [T1136.001, T1003]
+  parser: null
+
+- id: mac_install_history
+  question: What was installed, and when?
+  paths:
+    - '/Library/Receipts/InstallHistory.plist'
+  attack: [T1072]
+  parser: null
+
+- id: mac_library_logs
+  question: What did applications log, and which ones crashed?
+  paths:
+    - '/Library/Logs/'
+    - '%user%/Library/Logs/DiagnosticReports/'
+  depth: 3
+  attack: [T1070.002]
+  parser: null
+
+- id: mac_fsevents
+  question: Which files were created, renamed and deleted? The nearest thing to the NTFS change journal.
+  admin: true
+  paths:
+    - '/System/Volumes/Data/.fseventsd/'
+  depth: 1
+  attack: [T1070.004]
+  parser: null
+
+- id: mac_unified_logs
+  question: Who logged on, what ran and what failed? Where current versions of macOS write their logs.
+  kind: builtin
+  admin: true
+  paths:
+    - '/var/db/diagnostics/'
+    - '/var/db/uuidtext/'
+  attack: [T1078, T1070.002]
+  parser: null

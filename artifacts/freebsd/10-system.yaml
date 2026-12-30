@@ -1,0 +1,41 @@
+- id: bsd_passwords
+  question: Which accounts have a password, and when does it expire?
+  admin: true
+  paths:
+    - '/etc/master.passwd'
+  attack: [T1003.008]
+  parser: null
+
+- id: bsd_identity
+  question: Which host is this?
+  paths:
+    - '/etc/hostid'
+    - '/etc/machine-id'
+    - '/etc/os-release'
+    - '/var/run/os-release'
+    - '/var/db/zoneinfo'
+  attack: []
+  parser: null
+
+- id: bsd_packages
+  question: What was installed, and when?
+  paths:
+    - '/var/db/pkg/local.sqlite'
+  attack: [T1072]
+  parser: null
+
+- id: bsd_accounting
+  question: Which commands ran, if process accounting was on?
+  admin: true
+  paths:
+    - '/var/account/'
+  depth: 1
+  attack: [T1059]
+  parser: null
+
+- id: bsd_sessions
+  question: Who is logged in now?
+  paths:
+    - '/var/run/utx.active'
+  attack: [T1078]
+  parser: null

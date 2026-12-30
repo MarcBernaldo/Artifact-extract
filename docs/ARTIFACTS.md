@@ -49,30 +49,86 @@ nobody reads it yet.
 | `win_mft` | Which files exist or existed, with which times? | `%volume%\$MFT` | quick | yes |  | T1070.006 | art_mft |
 | `win_logfile` | What were the last changes to the file system? | `%volume%\$LogFile` | quick | yes |  | T1070.004 |  |
 
-## Linux
+## Every Unix
 
-21 artifacts, 3 without a parser.
+15 artifacts, 1 without a parser.
+
+| Artifact | Question | Paths | Profile | Admin | ATT&CK | Parser |
+|---|---|---|---|---|---|---|
+| `nix_accounts` | Which accounts and groups are there? | `/etc/passwd`<br>`/etc/group` | quick |  | T1136.001 | art_users |
+| `nix_name_resolution` | Has name resolution been altered? | `/etc/hosts`<br>`/etc/resolv.conf` | quick |  | T1565.001 | art_network_config |
+| `nix_sudoers` | Who can become root? | `/etc/sudoers`<br>`/etc/sudoers.d/` | quick |  | T1548.003 | art_persistence |
+| `nix_ssh_config` | How does the SSH server let people in? | `/etc/ssh/sshd_config`<br>`/etc/ssh/ssh_config` | quick |  | T1098.004 | art_persistence |
+| `nix_logs` | Who logged on, what ran and what failed? Everything under /var/log, rotated files included. | `/var/log/`<br>except `/var/log/journal/*` | quick |  | T1078, T1070.002 | art_log_auth, art_log_syslog, art_log_cron, art_log_auditd, art_log_pkg, art_log_other, art_logins, art_web_access, art_web_errors |
+| `nix_bodyfile` | Which files exist, with which times, owner and permissions? | `/` | quick |  | T1070.006 | art_bodyfile |
+| `nix_cron` | Which jobs are scheduled, and what do they run? | `/etc/crontab`<br>`/etc/cron.d/`<br>`/etc/cron.hourly/`<br>`/etc/cron.daily/`<br>`/etc/cron.weekly/`<br>`/etc/cron.monthly/`<br>`/var/spool/cron/`<br>`/var/spool/cron/crontabs/` | quick |  | T1053.003 | art_tasks_linux |
+| `nix_cron_access` | Who may schedule jobs? | `/etc/cron.allow`<br>`/etc/cron.deny` | quick |  | T1053.003 |  |
+| `nix_boot_scripts` | What runs at boot, outside systemd? | `/etc/rc.local`<br>`/etc/init.d/`<br>`/etc/rc.d/` | quick |  | T1037.004 | art_persistence |
+| `nix_login_hooks` | What runs when somebody logs in, and has authentication been altered? | `/etc/profile`<br>`/etc/bash.bashrc`<br>`/etc/profile.d/`<br>`/etc/update-motd.d/`<br>`/etc/pam.d/` | quick |  | T1546.004, T1556.003 | art_persistence |
+| `nix_authorized_keys` | Which keys can log in as each user? | `%user%/.ssh/authorized_keys`<br>`%user%/.ssh/authorized_keys2` | quick |  | T1098.004 | art_authorized_keys |
+| `nix_ssh_client` | Where has each user connected to over SSH, and with which keys? | `%user%/.ssh/known_hosts`<br>`%user%/.ssh/config`<br>`%user%/.ssh/*.pub` | quick |  | T1021.004 | art_known_hosts |
+| `nix_shell_startup` | What runs when each user opens a shell? | `%user%/.bashrc`<br>`%user%/.bash_profile`<br>`%user%/.profile`<br>`%user%/.bash_logout`<br>`%user%/.zshrc`<br>`%user%/.zprofile` | quick |  | T1546.004 | art_persistence |
+| `nix_shell_history` | What did each user type? | `%user%/.bash_history`<br>`%user%/.zsh_history`<br>`%user%/.sh_history` | quick |  | T1059.004, T1070.003 | art_shell_history |
+| `nix_app_history` | What did each user do inside editors, interpreters and database clients? | `%user%/.python_history`<br>`%user%/.mysql_history`<br>`%user%/.psql_history`<br>`%user%/.viminfo`<br>`%user%/.lesshst` | quick |  | T1059 | art_app_history |
+
+## Linux only
+
+6 artifacts, 2 without a parser.
 
 | Artifact | Question | Paths | Profile | Admin | ATT&CK | Parser |
 |---|---|---|---|---|---|---|
 | `lin_identity` | Which host is this, and in what time zone? | `/etc/hostname`<br>`/etc/machine-id`<br>`/etc/timezone`<br>`/etc/os-release` | quick |  |  | art_machine_info_linux |
-| `lin_accounts` | Which accounts and groups are there? | `/etc/passwd`<br>`/etc/group` | quick |  | T1136.001 | art_users |
 | `lin_passwords` | Which accounts have a password, and when was it changed? | `/etc/shadow`<br>`/etc/gshadow` | quick | yes | T1003.008 |  |
-| `lin_name_resolution` | Has name resolution been altered? | `/etc/hosts`<br>`/etc/resolv.conf` | quick |  | T1565.001 | art_network_config |
-| `lin_sudoers` | Who can become root? | `/etc/sudoers`<br>`/etc/sudoers.d/` | quick |  | T1548.003 | art_persistence |
-| `lin_ssh_config` | How does the SSH server let people in? | `/etc/ssh/sshd_config`<br>`/etc/ssh/ssh_config` | quick |  | T1098.004 | art_persistence |
-| `lin_logs` | Who logged on, what ran and what failed? Everything under /var/log, rotated files included. | `/var/log/`<br>except `/var/log/journal/*` | quick |  | T1078, T1070.002 | art_log_auth, art_log_syslog, art_log_cron, art_log_auditd, art_log_pkg, art_log_other, art_logins, art_web_access, art_web_errors |
 | `lin_journal` | The same, on hosts that only keep the systemd journal. | `/var/log/journal/`<br>`/run/log/journal/` | quick |  | T1078, T1070.002 | art_log_auth, art_log_syslog |
-| `lin_bodyfile` | Which files exist, with which times, owner and permissions? | `/` | quick |  | T1070.006 | art_bodyfile |
-| `lin_cron` | Which jobs are scheduled, and what do they run? | `/etc/crontab`<br>`/etc/cron.d/`<br>`/etc/cron.hourly/`<br>`/etc/cron.daily/`<br>`/etc/cron.weekly/`<br>`/etc/cron.monthly/`<br>`/var/spool/cron/`<br>`/var/spool/cron/crontabs/` | quick |  | T1053.003 | art_tasks_linux |
-| `lin_cron_access` | Who may schedule jobs? | `/etc/cron.allow`<br>`/etc/cron.deny` | quick |  | T1053.003 |  |
 | `lin_systemd_units` | Which services and timers start on their own? | `/etc/systemd/system/`<br>`/lib/systemd/system/`<br>`/usr/lib/systemd/system/`<br>`/etc/systemd/user/`<br>only `*.service`, `*.timer` | quick |  | T1543.002, T1053.006 | art_persistence, art_tasks_linux |
-| `lin_boot_scripts` | What runs at boot, outside systemd? | `/etc/rc.local`<br>`/etc/init.d/`<br>`/etc/rc.d/` | quick |  | T1037.004 | art_persistence |
 | `lin_preload` | Is a library forced into every process? Any entry in ld.so.preload is a strong sign of a rootkit. | `/etc/ld.so.preload`<br>`/etc/ld.so.conf.d/` | quick |  | T1574.006 | art_persistence |
-| `lin_login_hooks` | What runs when somebody logs in, and has authentication been altered? | `/etc/profile`<br>`/etc/bash.bashrc`<br>`/etc/profile.d/`<br>`/etc/update-motd.d/`<br>`/etc/pam.d/` | quick |  | T1546.004, T1556.003 | art_persistence |
 | `lin_pam_modules` | Are there authentication modules where only the distribution should put them? | `/lib/security/` | quick |  | T1556.003 |  |
-| `lin_authorized_keys` | Which keys can log in as each user? | `%user%/.ssh/authorized_keys`<br>`%user%/.ssh/authorized_keys2` | quick |  | T1098.004 | art_authorized_keys |
-| `lin_ssh_client` | Where has each user connected to over SSH, and with which keys? | `%user%/.ssh/known_hosts`<br>`%user%/.ssh/config`<br>`%user%/.ssh/*.pub` | quick |  | T1021.004 | art_known_hosts |
-| `lin_shell_startup` | What runs when each user opens a shell? | `%user%/.bashrc`<br>`%user%/.bash_profile`<br>`%user%/.profile`<br>`%user%/.bash_logout`<br>`%user%/.zshrc`<br>`%user%/.zprofile` | quick |  | T1546.004 | art_persistence |
-| `lin_shell_history` | What did each user type? | `%user%/.bash_history`<br>`%user%/.zsh_history`<br>`%user%/.sh_history` | quick |  | T1059.004, T1070.003 | art_shell_history |
-| `lin_app_history` | What did each user do inside editors, interpreters and database clients? | `%user%/.python_history`<br>`%user%/.mysql_history`<br>`%user%/.psql_history`<br>`%user%/.viminfo`<br>`%user%/.lesshst` | quick |  | T1059 | art_app_history |
+
+## macOS only
+
+20 artifacts, 20 without a parser.
+
+| Artifact | Question | Paths | Profile | Admin | ATT&CK | Parser |
+|---|---|---|---|---|---|---|
+| `mac_launchd` | What does launchd start, for the system and for each user? | `/Library/LaunchDaemons/`<br>`/Library/LaunchAgents/`<br>`%user%/Library/LaunchAgents/`<br>only `*.plist` | quick |  | T1543.001, T1543.004 |  |
+| `mac_login_items` | Which items were allowed to open at login or in the background? | `/var/db/com.apple.backgroundtaskmanagement/`<br>`%user%/Library/Application Support/com.apple.backgroundtaskmanagementagent/backgrounditems.btm` | quick |  | T1547.015 |  |
+| `mac_cron_at` | Which jobs are scheduled with cron or at? | `/var/at/tabs/`<br>`/var/at/jobs/` | quick | yes | T1053.003, T1053.002 |  |
+| `mac_periodic` | What runs every day, week and month, or on a system event? | `/etc/periodic/`<br>`/etc/periodic.conf`<br>`/etc/emond.d/`<br>`/Library/StartupItems/` | quick |  | T1053.003, T1546.014 |  |
+| `mac_firewall_rules` | Has the packet filter been altered? | `/etc/pf.conf`<br>`/etc/pf.anchors/` | quick |  | T1562.004 |  |
+| `mac_managed_preferences` | Which settings were forced on this Mac by a configuration profile? | `/Library/Managed Preferences/` | quick |  | T1176 |  |
+| `mac_privacy_permissions` | Which programs may read the disk, the screen, the keyboard or the camera? | `/Library/Application Support/com.apple.TCC/TCC.db`<br>`/Library/Application Support/com.apple.TCC/TCC.db-wal`<br>`/Library/Application Support/com.apple.TCC/TCC.db-shm`<br>`%user%/Library/Application Support/com.apple.TCC/TCC.db`<br>`%user%/Library/Application Support/com.apple.TCC/TCC.db-wal`<br>`%user%/Library/Application Support/com.apple.TCC/TCC.db-shm` | quick | yes | T1548.006 |  |
+| `mac_quarantine` | What was downloaded, with which program and from where? | `%user%/Library/Preferences/com.apple.LaunchServices.QuarantineEventsV2`<br>`%user%/Library/Preferences/com.apple.LaunchServices.QuarantineEventsV2-wal`<br>`%user%/Library/Preferences/com.apple.LaunchServices.QuarantineEventsV2-shm` | quick |  | T1553.001, T1204.002 |  |
+| `mac_app_usage` | Which applications did each user have in front, and when? | `%user%/Library/Application Support/Knowledge/knowledgeC.db`<br>`%user%/Library/Application Support/Knowledge/knowledgeC.db-wal`<br>`%user%/Library/Application Support/Knowledge/knowledgeC.db-shm`<br>`/var/db/CoreDuet/Knowledge/knowledgeC.db`<br>`/var/db/CoreDuet/Knowledge/knowledgeC.db-wal`<br>`/var/db/CoreDuet/Knowledge/knowledgeC.db-shm` | quick | yes | T1204 |  |
+| `mac_recent_items` | Which files, applications and servers did each user open? | `%user%/Library/Application Support/com.apple.sharedfilelist/`<br>only `*.sfl`, `*.sfl2`, `*.sfl3`, `*.sfl4` | quick |  | T1005, T1021 |  |
+| `mac_zsh_sessions` | What did each user type, in each window of the terminal? | `%user%/.zsh_sessions/` | quick |  | T1059.004 |  |
+| `mac_safari_history` | Which sites did each user visit, and what did they download? | `%user%/Library/Safari/History.db`<br>`%user%/Library/Safari/History.db-wal`<br>`%user%/Library/Safari/History.db-shm`<br>`%user%/Library/Safari/Downloads.plist` | quick | yes | T1189, T1566.002 |  |
+| `mac_chromium_history` | The same, in Chrome and Edge. | `%user%/Library/Application Support/Google/Chrome/`<br>`%user%/Library/Application Support/Microsoft Edge/`<br>only `History`, `History-journal`, `History-wal`, `History-shm` | quick |  | T1189, T1566.002 |  |
+| `mac_firefox_history` | The same, in Firefox. | `%user%/Library/Application Support/Firefox/Profiles/`<br>only `places.sqlite`, `places.sqlite-wal`, `places.sqlite-shm` | quick |  | T1189, T1566.002 |  |
+| `mac_os_version` | Which version of macOS is this? | `/System/Library/CoreServices/SystemVersion.plist` | quick |  |  |  |
+| `mac_accounts` | Which local accounts are there, and when were their passwords changed? | `/var/db/dslocal/nodes/Default/users/`<br>`/var/db/dslocal/nodes/Default/groups/admin.plist` | quick | yes | T1136.001, T1003 |  |
+| `mac_install_history` | What was installed, and when? | `/Library/Receipts/InstallHistory.plist` | quick |  | T1072 |  |
+| `mac_library_logs` | What did applications log, and which ones crashed? | `/Library/Logs/`<br>`%user%/Library/Logs/DiagnosticReports/` | quick |  | T1070.002 |  |
+| `mac_fsevents` | Which files were created, renamed and deleted? The nearest thing to the NTFS change journal. | `/System/Volumes/Data/.fseventsd/` | quick | yes | T1070.004 |  |
+| `mac_unified_logs` | Who logged on, what ran and what failed? Where current versions of macOS write their logs. | `/var/db/diagnostics/`<br>`/var/db/uuidtext/` | quick | yes | T1078, T1070.002 |  |
+
+## FreeBSD only
+
+15 artifacts, 15 without a parser.
+
+| Artifact | Question | Paths | Profile | Admin | ATT&CK | Parser |
+|---|---|---|---|---|---|---|
+| `bsd_passwords` | Which accounts have a password, and when does it expire? | `/etc/master.passwd` | quick | yes | T1003.008 |  |
+| `bsd_identity` | Which host is this? | `/etc/hostid`<br>`/etc/machine-id`<br>`/etc/os-release`<br>`/var/run/os-release`<br>`/var/db/zoneinfo` | quick |  |  |  |
+| `bsd_packages` | What was installed, and when? | `/var/db/pkg/local.sqlite` | quick |  | T1072 |  |
+| `bsd_accounting` | Which commands ran, if process accounting was on? | `/var/account/` | quick | yes | T1059 |  |
+| `bsd_sessions` | Who is logged in now? | `/var/run/utx.active` | quick |  | T1078 |  |
+| `bsd_boot_config` | What starts at boot, and which kernel modules are loaded? | `/etc/rc.conf`<br>`/etc/rc.conf.local`<br>`/etc/rc.conf.d/`<br>`/usr/local/etc/rc.d/`<br>`/boot/loader.conf`<br>`/boot/loader.conf.local`<br>`/boot/loader.conf.d/`<br>`/etc/sysctl.conf`<br>`/etc/sysctl.conf.local` | quick |  | T1037.004, T1547.006 |  |
+| `bsd_cron_at` | Which jobs are scheduled with cron or at? | `/var/cron/`<br>`/usr/local/etc/cron.d/`<br>`/var/at/jobs/` | quick | yes | T1053.003, T1053.002 |  |
+| `bsd_periodic` | What runs every day, week and month? | `/etc/periodic.conf`<br>`/etc/periodic.conf.local`<br>`/etc/periodic/`<br>`/usr/local/etc/periodic/` | quick |  | T1053.003 |  |
+| `bsd_devd` | What runs when a device is connected? | `/etc/devd.conf`<br>`/etc/devd/`<br>`/usr/local/etc/devd/` | quick |  | T1546 |  |
+| `bsd_libmap` | Are libraries being replaced by others? | `/etc/libmap.conf`<br>`/usr/local/etc/libmap.d/` | quick |  | T1574.006 |  |
+| `bsd_privileges` | Who can become root, from software installed as a package? | `/usr/local/etc/sudoers`<br>`/usr/local/etc/sudoers.d/`<br>`/usr/local/etc/doas.conf` | quick | yes | T1548.003 |  |
+| `bsd_pam_packages` | Has authentication been altered in software installed as a package? | `/usr/local/etc/pam.d/` | quick |  | T1556.003 |  |
+| `bsd_firewall_rules` | Which rules does the firewall load? | `/etc/pf.conf`<br>`/etc/ipfw.rules`<br>`/etc/ipf.rules` | quick |  | T1562.004 |  |
+| `bsd_jails` | Which jails are defined? | `/etc/jail.conf`<br>`/etc/jail.conf.d/` | quick |  | T1610 |  |
+| `bsd_shell_files` | What runs when each user opens a shell, and what did they type? The shells of FreeBSD. | `/etc/csh.cshrc`<br>`/etc/csh.login`<br>`%user%/.cshrc`<br>`%user%/.tcshrc`<br>`%user%/.login`<br>`%user%/.shrc`<br>`%user%/.history` | quick |  | T1546.004, T1070.003 |  |

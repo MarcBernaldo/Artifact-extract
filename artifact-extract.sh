@@ -1,13 +1,13 @@
 #!/bin/sh
-# Artifact-extract - native, dependency-free DFIR artifact collector (Linux).
-# Collects triage artifacts using only POSIX sh + coreutils/procfs and writes a
+# Artifact-extract - native, dependency-free DFIR artifact collector (Linux, macOS, FreeBSD).
+# Collects triage artifacts using only POSIX sh and what the system brings, and writes a
 # self-describing collection ([root]/ filesystem layout + NDJSON manifest with a full
 # chain of custody). See README.md for the output contract.
 #
 # POSIX sh (no bashisms) so it runs on busybox/dash appliances too.
 # Run as root for full coverage; degrades gracefully otherwise.
 
-COLLECTOR_VERSION='0.5.0'
+COLLECTOR_VERSION='0.6.0'
 
 # --- Hostile environment ------------------------------------------------------------
 # The collection holds /etc/shadow: nothing written here may be readable by anyone else.
@@ -26,6 +26,18 @@ PATH="/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin${PATH:+:$PATH
 LC_ALL=C
 export PATH LC_ALL
 
+# The other systems share most of this with BSD. One not named here is still tried: what is
+# common to all of them is collected, and the log says nobody has tested it there.
+case "$(uname -s 2>/dev/null)" in
+    Linux) OS=linux ;;
+    Darwin) OS=macos ;;
+    *) OS=$(uname -s 2>/dev/null | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9'); OS=${OS:-unix} ;;
+esac
+HOME_DIRS='/root /home/*'
+[ "$OS" = macos ] && HOME_DIRS='/var/root /Users/*'
+# Without this, tar on macOS adds a file of its own for each one with extended attributes.
+COPYFILE_DISABLE=1; export COPYFILE_DISABLE
+
 STEP_TIMEOUT=300          # seconds any single command may take
 COPY_TIMEOUT=900          # ... and any single file copy
 BODYFILE_TIMEOUT=1800     # ... and listing the whole filesystem
@@ -37,7 +49,7 @@ DISK=0; VOLATILE=0; MEMORY=0; PROFILE='quick'; OUTPUT=''; KEEP_FOLDER=0; CASE_ID
 
 usage() {
     cat <<EOF
-Artifact-extract $COLLECTOR_VERSION - native DFIR collector (Linux)
+Artifact-extract $COLLECTOR_VERSION - native DFIR collector (Linux, macOS, FreeBSD)
 
 Usage: sh artifact-extract.sh [--disk] [--volatile] [--memory] [--all]
                               [--profile quick|full] [--output <path>] [--keep-folder]
@@ -55,7 +67,7 @@ Usage: sh artifact-extract.sh [--disk] [--volatile] [--memory] [--all]
 Exit codes: 0 completed, 1 could not start, 2 completed with gaps (see the manifest),
             64 wrong usage.
 
-Output is packed into <host>_linux_<UTC>.tar.gz (+ .sha256) in the destination root,
+Output is packed into <host>_<os>_<UTC>.tar.gz (+ .sha256) in the destination root,
 which defaults to a 'result' folder next to this script.
 EOF
 }
@@ -106,12 +118,16 @@ if [ "$(id -u 2>/dev/null)" = "0" ]; then IS_ROOT=1; else IS_ROOT=0; fi
 # --- Tool fallback resolution -------------------------------------------------------
 have() { command -v "$1" >/dev/null 2>&1; }
 if have sha256sum; then SHA_TOOL='sha256sum'
+elif have sha256; then SHA_TOOL='sha256'
+# There shasum is a Perl script, many times slower.
+elif [ "$OS" = macos ] && have openssl; then SHA_TOOL='openssl'
 elif have shasum; then SHA_TOOL='shasum'
 elif have openssl; then SHA_TOOL='openssl'
 else SHA_TOOL=''; fi
 sha256_of() {
     case "$SHA_TOOL" in
         sha256sum) sha256sum < "$1" 2>/dev/null | awk '{print $1}' ;;
+        sha256) sha256 -q < "$1" 2>/dev/null ;;
         shasum) shasum -a 256 < "$1" 2>/dev/null | awk '{print $1}' ;;
         openssl) openssl dgst -sha256 < "$1" 2>/dev/null | awk '{print $NF}' ;;
     esac
@@ -163,7 +179,7 @@ timed_by_shell() {
 }
 
 # --- Output layout ------------------------------------------------------------------
-OUT_ROOT="$OUTPUT/${HOSTNAME_V}_linux_${STAMP}"
+OUT_ROOT="$OUTPUT/${HOSTNAME_V}_${OS}_${STAMP}"
 mkdir -p "$OUTPUT" || { echo "Cannot create $OUTPUT" >&2; exit 1; }
 # Plain mkdir for the leaf: -p would silently accept a pre-positioned symlink at this
 # predictable path and write the whole collection wherever it points.
@@ -208,7 +224,8 @@ json_escape() {   # escape a string for embedding in JSON
 }
 
 # clock : NOW_UTC, and UP_CS, hundredths of a second since boot. The second does not move
-# when somebody sets the clock, so it times the steps and gives such a change away.
+# when somebody sets the clock, so it times the steps and gives such a change away. Only
+# Linux has it: elsewhere times are to the second and a change goes unnoticed.
 clock() {
     _ck=$(date -u '+%s %Y-%m-%dT%H:%M:%SZ'); NOW_UTC=${_ck#* }; NOW_S=${_ck%% *}
     if read -r _up _ 2>/dev/null < /proc/uptime; then
@@ -279,13 +296,28 @@ DEAD_MOUNTS=''
 unescape_mount() {
     case "$_mp" in *\\*) _mp=$(printf '%b' "$(printf '%s' "$_mp" | sed 's/\\\([0-7][0-7][0-7]\)/\\0\1/g')") ;; esac
 }
+# list_mounts : one line per mounted filesystem, "type<tab>folder<tab>device", to $WORK/mounts.
+list_mounts() {
+    if [ -r /proc/mounts ]; then
+        while read -r _dev _mp _type _rest; do printf '%s\t%s\t%s\n' "$_type" "$_mp" "$_dev"; done < /proc/mounts
+    else
+        # device on /folder (type, options)
+        mount 2>/dev/null | while IFS= read -r _line; do
+            _dev=${_line%% on /*}; _mp=${_line#"$_dev on "}; _type=${_mp##* \(}; _mp=${_mp% \(*}
+            _type=${_type%%,*}; printf '%s\t%s\t%s\n' "${_type%\)}" "$_mp" "$_dev"
+        done
+    fi > "$WORK/mounts"
+}
+is_network() {
+    case "$1" in
+        nfs|nfs4|cifs|smb3|smbfs|ceph|9p|afs|lustre|glusterfs|ocfs2|gfs2|fuse.*|afpfs|webdav|ftp|fusefs*|macfuse|osxfuse) return 0 ;;
+    esac
+    return 1
+}
 probe_mounts() {
-    [ -r /proc/mounts ] || return 0
-    while read -r _dev _mp _type _rest; do
-        case "$_type" in
-            nfs|nfs4|cifs|smb3|smbfs|ceph|9p|afs|lustre|glusterfs|ocfs2|gfs2|fuse.*) ;;
-            *) continue ;;
-        esac
+    list_mounts
+    while IFS="$_TAB" read -r _type _mp _dev; do
+        is_network "$_type" || continue
         unescape_mount
         timed 10 ls -d "$_mp/." >/dev/null 2>&1
         [ $? = 124 ] || continue
@@ -294,7 +326,7 @@ probe_mounts() {
         INCOMPLETE=1
         manifest mount_unresponsive "ls $_mp" - meta - 0 '' 0 error "$_type mount from $_dev does not answer; nothing under $_mp was collected"
         log "  $_mp ($_type) does not answer - skipping everything under it" WARN
-    done < /proc/mounts
+    done < "$WORK/mounts"
 }
 reachable() {
     [ -n "$DEAD_MOUNTS" ] || return 0
@@ -308,8 +340,21 @@ EOF_MOUNTS
 }
 
 # fail_status : without root, a privileged step failing is expected degradation.
-fail_status() { if [ "$IS_ROOT" = 1 ]; then echo error; else echo degraded; fi; }
+# On macOS root is not enough: see check_disk_access.
+FULL_ACCESS=1
+fail_status() { if [ "$IS_ROOT$FULL_ACCESS" = 11 ]; then echo error; else echo degraded; fi; }
 
+# macOS keeps some folders from root itself unless the program that launched this (Terminal,
+# sshd, an agent) has been given Full Disk Access.
+check_disk_access() {
+    [ "$OS" = macos ] && [ "$IS_ROOT" = 1 ] || return 0
+    head -c 1 '/Library/Application Support/com.apple.TCC/TCC.db' >/dev/null 2>&1 && return 0
+    FULL_ACCESS=0; INCOMPLETE=1
+    manifest full_disk_access 'read TCC.db' - meta - 0 '' 0 degraded 'the program this was launched from has no Full Disk Access: folders protected by macOS will be missing'
+    log 'No Full Disk Access: give it to the terminal this runs from (System Settings > Privacy & Security), or protected folders will be missing.' WARN
+}
+
+PROTECTED=''              # an exit code meaning that, for the step that sets it
 # run_step <action> <command-display> <target-abs> <category> : runs $CMD producing target
 # The command to execute is passed as remaining args after a '--' marker.
 run_step() {
@@ -324,6 +369,7 @@ run_step() {
     timed "$STEP_TIMEOUT" "$@" >"$_target" 2>>"$LOGFILE" || {
         _exit=$?; _status=$(fail_status); _msg="exit code $_exit"
         [ "$_exit" = 124 ] && _msg="stopped after ${STEP_TIMEOUT}s; the output is partial"
+        [ "$_exit" = "$PROTECTED" ] && { _status=degraded; _msg='some folders are protected by the system and could not be read; collection.log has their names'; }
     }
     _bytes=0; _sha=''
     if [ -f "$_target" ]; then
@@ -339,14 +385,27 @@ run_step() {
 
 # describe <file> : _size and SRC_TIMES. Copying a file changes its access time, and the
 # copy can only keep the modification one, so the originals are written down first.
-if stat -Lc '%s|%x|%y|%z' / >/dev/null 2>&1; then HAVE_STAT=1; else HAVE_STAT=0; fi
+if stat -Lc '%s|%x|%y|%z' / >/dev/null 2>&1; then STAT_KIND=gnu
+elif TZ=UTC0 stat -L -f '%z|%Sa|%Fa' -t '%Y' / >/dev/null 2>&1; then STAT_KIND=bsd
+else STAT_KIND=''; fi
 iso() { _it=${1#* }; ISO="${1%% *}T${_it%% *}Z"; }      # 2026-01-02 03:04:05.678 +0000
+source_time() { SRC_TIMES="$SRC_TIMES,\"source_$1_utc\":\"$2\""; }
 describe() {
-    if [ "$HAVE_STAT" = 1 ] && _st=$(TZ=UTC0 stat -Lc '%s|%x|%y|%z' "$1" 2>/dev/null); then
-        _size=${_st%%|*}; _st=${_st#*|}
-        iso "${_st%%|*}"; SRC_TIMES=",\"source_accessed_utc\":\"$ISO\""; _st=${_st#*|}
-        iso "${_st%%|*}"; SRC_TIMES="$SRC_TIMES,\"source_modified_utc\":\"$ISO\""
-        iso "${_st#*|}"; SRC_TIMES="$SRC_TIMES,\"source_changed_utc\":\"$ISO\""
+    SRC_TIMES=''; _st=''; _size=''
+    case "$STAT_KIND" in
+        gnu) _st=$(TZ=UTC0 stat -Lc '%s|%x|%y|%z' "$1" 2>/dev/null) ;;
+        # Date and fraction come apart. The time zone is ours, so the Z is true.
+        bsd) _st=$(TZ=UTC0 stat -L -f '%z|%Sa %Fa|%Sm %Fm|%Sc %Fc|%SB %FB' -t '%Y-%m-%dT%H:%M:%S' "$1" 2>/dev/null) ;;
+    esac
+    if [ -n "$_st" ]; then
+        _size=${_st%%|*}
+        for _which in accessed modified changed created; do
+            case "$_st" in *'|'*) _st=${_st#*|} ;; *) break ;; esac
+            _one=${_st%%|*}
+            if [ "$STAT_KIND" = gnu ]; then iso "$_one"
+            else ISO=${_one%% *}; case "$_one" in *.*) ISO="$ISO.${_one##*.}" ;; esac; ISO="${ISO}Z"; fi
+            source_time "$_which" "$ISO"
+        done
     else
         # shellcheck disable=SC2012  # the size field of a single, known file
         _size=$(ls -lnL "$1" 2>/dev/null | awk 'NR==1 {print $5}')
@@ -479,129 +538,262 @@ copy_journal() {
 # are left out: the first hold no files, the second are not this host's.
 collect_bodyfile() { write_bodyfile /; }
 write_bodyfile() {
-    if ! stat -c '%n' / >/dev/null 2>&1; then
+    if [ -z "$STAT_KIND" ]; then
         INCOMPLETE=1
-        manifest bodyfile "stat of every file under $1" - disk - 0 '' 0 skipped 'this stat has no -c option'
-        log '  no bodyfile: this stat has no -c option' WARN
+        manifest bodyfile "stat of every file under $1" - disk - 0 '' 0 skipped 'no stat here that can be told what to print'
+        log '  no bodyfile: no stat here that can be told what to print' WARN
         return 0
     fi
     log 'Listing every file with its times (bodyfile)'
     _bf_root="$1"; _nl='
 '
-    # An old stat does not know the creation time.
-    _birth='%W'; case "$(stat -c '%W' / 2>/dev/null)" in ''|*[!0-9]*) _birth=0 ;; esac
-    _fields="%i|%A|%u|%g|%s|%X|%Y|%Z|$_birth"
+    if [ "$STAT_KIND" = gnu ]; then
+        # An old stat does not know the creation time.
+        _birth='%W'; case "$(stat -c '%W' / 2>/dev/null)" in ''|*[!0-9]*) _birth=0 ;; esac
+        _opt=-c; _name='%n'; _fields="%i|%A|%u|%g|%s|%X|%Y|%Z|$_birth"
+    else _opt=-f; _name='%N'; _fields='%i|%Sp|%u|%g|%z|%a|%m|%c|%B'; fi
     set -- -path "$OUT_ROOT"
-    if [ -r /proc/mounts ]; then
-        while read -r _dev _mp _type _rest; do
-            case "$_type" in
-                proc|sysfs|cgroup|cgroup2|devpts|debugfs|tracefs|securityfs|pstore|bpf|configfs|fusectl|mqueue|hugetlbfs|binfmt_misc|nsfs|rpc_pipefs|selinuxfs|efivarfs|autofs) ;;
-                nfs|nfs4|cifs|smb3|smbfs|ceph|9p|afs|lustre|glusterfs|ocfs2|gfs2|fuse.*) ;;
-                *) continue ;;
-            esac
-            unescape_mount
-            # find takes a pattern, not a path.
-            case "$_mp" in *[][*?\\]*) _mp=$(printf '%s' "$_mp" | sed 's/[][*?\\]/\\&/g') ;; esac
-            set -- "$@" -o -path "$_mp"
-        done < /proc/mounts
-    fi
+    # On macOS its contents are already under /, through firmlinks.
+    [ "$OS" = macos ] && set -- "$@" -o -path /System/Volumes/Data
+    [ -f "$WORK/mounts" ] || list_mounts
+    while IFS="$_TAB" read -r _type _mp _dev; do
+        case "$_type" in
+            proc|sysfs|cgroup|cgroup2|devpts|debugfs|tracefs|securityfs|pstore|bpf|configfs|fusectl|mqueue|hugetlbfs|binfmt_misc|nsfs|rpc_pipefs|selinuxfs|efivarfs|autofs) ;;
+            devfs|fdescfs|procfs|linprocfs|linsysfs) ;;
+            *) is_network "$_type" || continue ;;
+        esac
+        unescape_mount
+        # find takes a pattern, not a path.
+        case "$_mp" in *[][*?\\]*) _mp=$(printf '%s' "$_mp" | sed 's/[][*?\\]/\\&/g') ;; esac
+        set -- "$@" -o -path "$_mp"
+    done < "$WORK/mounts"
     # A line break in a name would let whoever chose it write lines of their own: there it
     # becomes a question mark. Files that vanish while being listed are normal; the rest is not.
-    _limit_was=$STEP_TIMEOUT; STEP_TIMEOUT=$BODYFILE_TIMEOUT
+    _limit_was=$STEP_TIMEOUT; STEP_TIMEOUT=$BODYFILE_TIMEOUT; PROTECTED=75
+    opt=$_opt; export opt OS
     # shellcheck disable=SC2016  # expanded by the inner shell
     run_step bodyfile "find $_bf_root -exec stat {} +" "$OUT_ROOT/bodyfile/bodyfile.txt" disk sh -c '
         err="$1"; shift
         "$@" 2>"$err"; rc=$?
         [ "$rc" -le 1 ] || exit "$rc"
-        ! grep -v "No such file or directory" "$err" >&2' sh "$WORK/bodyfile.err" \
+        grep -v "No such file or directory" "$err" >"$err.2" || exit 0
+        cat "$err.2" >&2
+        # Not even root may read some folders of macOS.
+        [ "$OS" = macos ] && ! grep -v "Operation not permitted" "$err.2" >/dev/null && exit 75
+        exit 1' sh "$WORK/bodyfile.err" \
         find "$_bf_root" \( "$@" \) -prune -o -path "*$_nl*" -exec sh -c '
-            for f do s=$(stat -c "$0" "$f") && printf "0|%s|%s\n" "$(printf "%s" "$f" | tr "\n" "?")" "$s"; done' "$_fields" {} + -o -exec stat -c "0|%n|$_fields" {} +
-    STEP_TIMEOUT=$_limit_was
+            for f do s=$(stat "$opt" "$0" "$f") && printf "0|%s|%s\n" "$(printf "%s" "$f" | tr "\n" "?")" "$s"; done' "$_fields" {} + -o -exec stat "$_opt" "0|$_name|$_fields" {} +
+    STEP_TIMEOUT=$_limit_was; PROTECTED=''
 }
 
 # What is copied is this list; everything else in this script is how. '%user%' stands for each
-# home folder. Fields: kind|needs root|profiles|depth|only these names|except|path
+# home folder. Fields: system|kind|needs root|profiles|depth|only these names|except|path
 # >>> artifact catalog (generated by tools/build_catalog.py from artifacts/ - do not edit here)
 catalog() {
     cat <<'EOF_CATALOG'
+# nix_accounts: Which accounts and groups are there?
+unix|file|0|quick||||/etc/passwd
+unix|file|0|quick||||/etc/group
+# nix_name_resolution: Has name resolution been altered?
+unix|file|0|quick||||/etc/hosts
+unix|file|0|quick||||/etc/resolv.conf
+# nix_sudoers: Who can become root?
+unix|file|0|quick||||/etc/sudoers
+unix|tree|0|quick|1|||/etc/sudoers.d
+# nix_ssh_config: How does the SSH server let people in?
+unix|file|0|quick||||/etc/ssh/sshd_config
+unix|file|0|quick||||/etc/ssh/ssh_config
+# nix_logs: Who logged on, what ran and what failed? Everything under /var/log, rotated files included.
+unix|tree|0|quick|8||/var/log/journal/*|/var/log
+# nix_cron: Which jobs are scheduled, and what do they run?
+unix|file|0|quick||||/etc/crontab
+unix|tree|0|quick|2|||/etc/cron.d
+unix|tree|0|quick|2|||/etc/cron.hourly
+unix|tree|0|quick|2|||/etc/cron.daily
+unix|tree|0|quick|2|||/etc/cron.weekly
+unix|tree|0|quick|2|||/etc/cron.monthly
+unix|tree|0|quick|2|||/var/spool/cron
+unix|tree|0|quick|2|||/var/spool/cron/crontabs
+# nix_cron_access: Who may schedule jobs?
+unix|file|0|quick||||/etc/cron.allow
+unix|file|0|quick||||/etc/cron.deny
+# nix_boot_scripts: What runs at boot, outside systemd?
+unix|file|0|quick||||/etc/rc.local
+unix|tree|0|quick|1|||/etc/init.d
+unix|tree|0|quick|1|||/etc/rc.d
+# nix_login_hooks: What runs when somebody logs in, and has authentication been altered?
+unix|file|0|quick||||/etc/profile
+unix|file|0|quick||||/etc/bash.bashrc
+unix|tree|0|quick|1|||/etc/profile.d
+unix|tree|0|quick|1|||/etc/update-motd.d
+unix|tree|0|quick|1|||/etc/pam.d
+# nix_authorized_keys: Which keys can log in as each user?
+unix|file|0|quick||||%user%/.ssh/authorized_keys
+unix|file|0|quick||||%user%/.ssh/authorized_keys2
+# nix_ssh_client: Where has each user connected to over SSH, and with which keys?
+unix|file|0|quick||||%user%/.ssh/known_hosts
+unix|file|0|quick||||%user%/.ssh/config
+unix|file|0|quick||||%user%/.ssh/*.pub
+# nix_shell_startup: What runs when each user opens a shell?
+unix|file|0|quick||||%user%/.bashrc
+unix|file|0|quick||||%user%/.bash_profile
+unix|file|0|quick||||%user%/.profile
+unix|file|0|quick||||%user%/.bash_logout
+unix|file|0|quick||||%user%/.zshrc
+unix|file|0|quick||||%user%/.zprofile
+# nix_shell_history: What did each user type?
+unix|file|0|quick||||%user%/.bash_history
+unix|file|0|quick||||%user%/.zsh_history
+unix|file|0|quick||||%user%/.sh_history
+# nix_app_history: What did each user do inside editors, interpreters and database clients?
+unix|file|0|quick||||%user%/.python_history
+unix|file|0|quick||||%user%/.mysql_history
+unix|file|0|quick||||%user%/.psql_history
+unix|file|0|quick||||%user%/.viminfo
+unix|file|0|quick||||%user%/.lesshst
 # lin_identity: Which host is this, and in what time zone?
-file|0|quick||||/etc/hostname
-file|0|quick||||/etc/machine-id
-file|0|quick||||/etc/timezone
-file|0|quick||||/etc/os-release
-# lin_accounts: Which accounts and groups are there?
-file|0|quick||||/etc/passwd
-file|0|quick||||/etc/group
+linux|file|0|quick||||/etc/hostname
+linux|file|0|quick||||/etc/machine-id
+linux|file|0|quick||||/etc/timezone
+linux|file|0|quick||||/etc/os-release
 # lin_passwords: Which accounts have a password, and when was it changed?
-file|1|quick||||/etc/shadow
-file|1|quick||||/etc/gshadow
-# lin_name_resolution: Has name resolution been altered?
-file|0|quick||||/etc/hosts
-file|0|quick||||/etc/resolv.conf
-# lin_sudoers: Who can become root?
-file|0|quick||||/etc/sudoers
-tree|0|quick|1|||/etc/sudoers.d
-# lin_ssh_config: How does the SSH server let people in?
-file|0|quick||||/etc/ssh/sshd_config
-file|0|quick||||/etc/ssh/ssh_config
-# lin_logs: Who logged on, what ran and what failed? Everything under /var/log, rotated files included.
-tree|0|quick|8||/var/log/journal/*|/var/log
-# lin_cron: Which jobs are scheduled, and what do they run?
-file|0|quick||||/etc/crontab
-tree|0|quick|2|||/etc/cron.d
-tree|0|quick|2|||/etc/cron.hourly
-tree|0|quick|2|||/etc/cron.daily
-tree|0|quick|2|||/etc/cron.weekly
-tree|0|quick|2|||/etc/cron.monthly
-tree|0|quick|2|||/var/spool/cron
-tree|0|quick|2|||/var/spool/cron/crontabs
-# lin_cron_access: Who may schedule jobs?
-file|0|quick||||/etc/cron.allow
-file|0|quick||||/etc/cron.deny
+linux|file|1|quick||||/etc/shadow
+linux|file|1|quick||||/etc/gshadow
 # lin_systemd_units: Which services and timers start on their own?
-tree|0|quick|2|*.service *.timer||/etc/systemd/system
-tree|0|quick|2|*.service *.timer||/lib/systemd/system
-tree|0|quick|2|*.service *.timer||/usr/lib/systemd/system
-tree|0|quick|2|*.service *.timer||/etc/systemd/user
-# lin_boot_scripts: What runs at boot, outside systemd?
-file|0|quick||||/etc/rc.local
-tree|0|quick|1|||/etc/init.d
-tree|0|quick|1|||/etc/rc.d
+linux|tree|0|quick|2|*.service *.timer||/etc/systemd/system
+linux|tree|0|quick|2|*.service *.timer||/lib/systemd/system
+linux|tree|0|quick|2|*.service *.timer||/usr/lib/systemd/system
+linux|tree|0|quick|2|*.service *.timer||/etc/systemd/user
 # lin_preload: Is a library forced into every process? Any entry in ld.so.preload is a strong sign of a rootkit.
-file|0|quick||||/etc/ld.so.preload
-tree|0|quick|1|||/etc/ld.so.conf.d
-# lin_login_hooks: What runs when somebody logs in, and has authentication been altered?
-file|0|quick||||/etc/profile
-file|0|quick||||/etc/bash.bashrc
-tree|0|quick|1|||/etc/profile.d
-tree|0|quick|1|||/etc/update-motd.d
-tree|0|quick|1|||/etc/pam.d
+linux|file|0|quick||||/etc/ld.so.preload
+linux|tree|0|quick|1|||/etc/ld.so.conf.d
 # lin_pam_modules: Are there authentication modules where only the distribution should put them?
-tree|0|quick|1|||/lib/security
-# lin_authorized_keys: Which keys can log in as each user?
-file|0|quick||||%user%/.ssh/authorized_keys
-file|0|quick||||%user%/.ssh/authorized_keys2
-# lin_ssh_client: Where has each user connected to over SSH, and with which keys?
-file|0|quick||||%user%/.ssh/known_hosts
-file|0|quick||||%user%/.ssh/config
-file|0|quick||||%user%/.ssh/*.pub
-# lin_shell_startup: What runs when each user opens a shell?
-file|0|quick||||%user%/.bashrc
-file|0|quick||||%user%/.bash_profile
-file|0|quick||||%user%/.profile
-file|0|quick||||%user%/.bash_logout
-file|0|quick||||%user%/.zshrc
-file|0|quick||||%user%/.zprofile
-# lin_shell_history: What did each user type?
-file|0|quick||||%user%/.bash_history
-file|0|quick||||%user%/.zsh_history
-file|0|quick||||%user%/.sh_history
-# lin_app_history: What did each user do inside editors, interpreters and database clients?
-file|0|quick||||%user%/.python_history
-file|0|quick||||%user%/.mysql_history
-file|0|quick||||%user%/.psql_history
-file|0|quick||||%user%/.viminfo
-file|0|quick||||%user%/.lesshst
+linux|tree|0|quick|1|||/lib/security
+# mac_launchd: What does launchd start, for the system and for each user?
+macos|tree|0|quick|1|*.plist||/Library/LaunchDaemons
+macos|tree|0|quick|1|*.plist||/Library/LaunchAgents
+macos|tree|0|quick|1|*.plist||%user%/Library/LaunchAgents
+# mac_login_items: Which items were allowed to open at login or in the background?
+macos|tree|0|quick|1|||/var/db/com.apple.backgroundtaskmanagement
+macos|file|0|quick||||%user%/Library/Application Support/com.apple.backgroundtaskmanagementagent/backgrounditems.btm
+# mac_cron_at: Which jobs are scheduled with cron or at?
+macos|tree|1|quick|1|||/var/at/tabs
+macos|tree|1|quick|1|||/var/at/jobs
+# mac_periodic: What runs every day, week and month, or on a system event?
+macos|tree|0|quick|3|||/etc/periodic
+macos|file|0|quick||||/etc/periodic.conf
+macos|tree|0|quick|3|||/etc/emond.d
+macos|tree|0|quick|3|||/Library/StartupItems
+# mac_firewall_rules: Has the packet filter been altered?
+macos|file|0|quick||||/etc/pf.conf
+macos|tree|0|quick|1|||/etc/pf.anchors
+# mac_managed_preferences: Which settings were forced on this Mac by a configuration profile?
+macos|tree|0|quick|2|||/Library/Managed Preferences
+# mac_privacy_permissions: Which programs may read the disk, the screen, the keyboard or the camera?
+macos|file|1|quick||||/Library/Application Support/com.apple.TCC/TCC.db
+macos|file|1|quick||||/Library/Application Support/com.apple.TCC/TCC.db-wal
+macos|file|1|quick||||/Library/Application Support/com.apple.TCC/TCC.db-shm
+macos|file|1|quick||||%user%/Library/Application Support/com.apple.TCC/TCC.db
+macos|file|1|quick||||%user%/Library/Application Support/com.apple.TCC/TCC.db-wal
+macos|file|1|quick||||%user%/Library/Application Support/com.apple.TCC/TCC.db-shm
+# mac_quarantine: What was downloaded, with which program and from where?
+macos|file|0|quick||||%user%/Library/Preferences/com.apple.LaunchServices.QuarantineEventsV2
+macos|file|0|quick||||%user%/Library/Preferences/com.apple.LaunchServices.QuarantineEventsV2-wal
+macos|file|0|quick||||%user%/Library/Preferences/com.apple.LaunchServices.QuarantineEventsV2-shm
+# mac_app_usage: Which applications did each user have in front, and when?
+macos|file|1|quick||||%user%/Library/Application Support/Knowledge/knowledgeC.db
+macos|file|1|quick||||%user%/Library/Application Support/Knowledge/knowledgeC.db-wal
+macos|file|1|quick||||%user%/Library/Application Support/Knowledge/knowledgeC.db-shm
+macos|file|1|quick||||/var/db/CoreDuet/Knowledge/knowledgeC.db
+macos|file|1|quick||||/var/db/CoreDuet/Knowledge/knowledgeC.db-wal
+macos|file|1|quick||||/var/db/CoreDuet/Knowledge/knowledgeC.db-shm
+# mac_recent_items: Which files, applications and servers did each user open?
+macos|tree|0|quick|2|*.sfl *.sfl2 *.sfl3 *.sfl4||%user%/Library/Application Support/com.apple.sharedfilelist
+# mac_zsh_sessions: What did each user type, in each window of the terminal?
+macos|tree|0|quick|1|||%user%/.zsh_sessions
+# mac_safari_history: Which sites did each user visit, and what did they download?
+macos|file|1|quick||||%user%/Library/Safari/History.db
+macos|file|1|quick||||%user%/Library/Safari/History.db-wal
+macos|file|1|quick||||%user%/Library/Safari/History.db-shm
+macos|file|1|quick||||%user%/Library/Safari/Downloads.plist
+# mac_chromium_history: The same, in Chrome and Edge.
+macos|tree|0|quick|2|History History-journal History-wal History-shm||%user%/Library/Application Support/Google/Chrome
+macos|tree|0|quick|2|History History-journal History-wal History-shm||%user%/Library/Application Support/Microsoft Edge
+# mac_firefox_history: The same, in Firefox.
+macos|tree|0|quick|2|places.sqlite places.sqlite-wal places.sqlite-shm||%user%/Library/Application Support/Firefox/Profiles
+# mac_os_version: Which version of macOS is this?
+macos|file|0|quick||||/System/Library/CoreServices/SystemVersion.plist
+# mac_accounts: Which local accounts are there, and when were their passwords changed?
+macos|tree|1|quick|1|||/var/db/dslocal/nodes/Default/users
+macos|file|1|quick||||/var/db/dslocal/nodes/Default/groups/admin.plist
+# mac_install_history: What was installed, and when?
+macos|file|0|quick||||/Library/Receipts/InstallHistory.plist
+# mac_library_logs: What did applications log, and which ones crashed?
+macos|tree|0|quick|3|||/Library/Logs
+macos|tree|0|quick|3|||%user%/Library/Logs/DiagnosticReports
+# mac_fsevents: Which files were created, renamed and deleted? The nearest thing to the NTFS change journal.
+macos|tree|1|quick|1|||/System/Volumes/Data/.fseventsd
+# bsd_passwords: Which accounts have a password, and when does it expire?
+freebsd|file|1|quick||||/etc/master.passwd
+# bsd_identity: Which host is this?
+freebsd|file|0|quick||||/etc/hostid
+freebsd|file|0|quick||||/etc/machine-id
+freebsd|file|0|quick||||/etc/os-release
+freebsd|file|0|quick||||/var/run/os-release
+freebsd|file|0|quick||||/var/db/zoneinfo
+# bsd_packages: What was installed, and when?
+freebsd|file|0|quick||||/var/db/pkg/local.sqlite
+# bsd_accounting: Which commands ran, if process accounting was on?
+freebsd|tree|1|quick|1|||/var/account
+# bsd_sessions: Who is logged in now?
+freebsd|file|0|quick||||/var/run/utx.active
+# bsd_boot_config: What starts at boot, and which kernel modules are loaded?
+freebsd|file|0|quick||||/etc/rc.conf
+freebsd|file|0|quick||||/etc/rc.conf.local
+freebsd|tree|0|quick|2|||/etc/rc.conf.d
+freebsd|tree|0|quick|2|||/usr/local/etc/rc.d
+freebsd|file|0|quick||||/boot/loader.conf
+freebsd|file|0|quick||||/boot/loader.conf.local
+freebsd|tree|0|quick|2|||/boot/loader.conf.d
+freebsd|file|0|quick||||/etc/sysctl.conf
+freebsd|file|0|quick||||/etc/sysctl.conf.local
+# bsd_cron_at: Which jobs are scheduled with cron or at?
+freebsd|tree|1|quick|2|||/var/cron
+freebsd|tree|1|quick|2|||/usr/local/etc/cron.d
+freebsd|tree|1|quick|2|||/var/at/jobs
+# bsd_periodic: What runs every day, week and month?
+freebsd|file|0|quick||||/etc/periodic.conf
+freebsd|file|0|quick||||/etc/periodic.conf.local
+freebsd|tree|0|quick|2|||/etc/periodic
+freebsd|tree|0|quick|2|||/usr/local/etc/periodic
+# bsd_devd: What runs when a device is connected?
+freebsd|file|0|quick||||/etc/devd.conf
+freebsd|tree|0|quick|1|||/etc/devd
+freebsd|tree|0|quick|1|||/usr/local/etc/devd
+# bsd_libmap: Are libraries being replaced by others?
+freebsd|file|0|quick||||/etc/libmap.conf
+freebsd|tree|0|quick|1|||/usr/local/etc/libmap.d
+# bsd_privileges: Who can become root, from software installed as a package?
+freebsd|file|1|quick||||/usr/local/etc/sudoers
+freebsd|tree|1|quick|1|||/usr/local/etc/sudoers.d
+freebsd|file|1|quick||||/usr/local/etc/doas.conf
+# bsd_pam_packages: Has authentication been altered in software installed as a package?
+freebsd|tree|0|quick|1|||/usr/local/etc/pam.d
+# bsd_firewall_rules: Which rules does the firewall load?
+freebsd|file|0|quick||||/etc/pf.conf
+freebsd|file|0|quick||||/etc/ipfw.rules
+freebsd|file|0|quick||||/etc/ipf.rules
+# bsd_jails: Which jails are defined?
+freebsd|file|0|quick||||/etc/jail.conf
+freebsd|tree|0|quick|1|||/etc/jail.conf.d
+# bsd_shell_files: What runs when each user opens a shell, and what did they type? The shells of FreeBSD.
+freebsd|file|0|quick||||/etc/csh.cshrc
+freebsd|file|0|quick||||/etc/csh.login
+freebsd|file|0|quick||||%user%/.cshrc
+freebsd|file|0|quick||||%user%/.tcshrc
+freebsd|file|0|quick||||%user%/.login
+freebsd|file|0|quick||||%user%/.shrc
+freebsd|file|0|quick||||%user%/.history
 EOF_CATALOG
 }
 # <<< artifact catalog
@@ -609,9 +801,12 @@ EOF_CATALOG
 # collect_entry <home or nothing> <path> : one catalog line, with its fields in _kind, _depth...
 collect_entry() {
     if [ "$_kind" = file ]; then
-        # The pattern, if there is one, is in the catalog's part and never in the home's name.
+        # The pattern is in the catalog's part and never in the home's name.
         # shellcheck disable=SC2086
-        for f in "$1"$2; do copy_artifact "$f"; done
+        case "$2" in
+            *'*'*) for f in "$1"$2; do copy_artifact "$f"; done ;;
+            *) copy_artifact "$1$2" ;;
+        esac
         return 0
     fi
     _dir_path="$1$2"
@@ -630,15 +825,16 @@ collect_entry() {
 
 collect_disk() {
     log "Collecting disk artifacts ([root]/ filesystem layout) [profile=$PROFILE]"
+    check_disk_access
 
     # Read through descriptor 3: the commands run in here must not eat the list.
-    while IFS='|' read -r _kind _admin _profs _depth _filter _excl _path <&3; do
-        case "$_kind" in '#'*) continue ;; esac
+    while IFS='|' read -r _sys _kind _admin _profs _depth _filter _excl _path <&3; do
+        case "$_sys" in unix|"$OS") ;; *) continue ;; esac
         [ "$_admin" = 0 ] || [ "$IS_ROOT" = 1 ] || continue
         case ",$_profs," in *,quick,*|*",$PROFILE,"*) ;; *) continue ;; esac
         case "$_path" in
             %user%*)
-                for home in /root /home/*; do
+                for home in $HOME_DIRS; do
                     reachable "$home" && [ -d "$home" ] || continue
                     collect_entry "$home" "${_path#%user%}"
                 done ;;
@@ -657,13 +853,14 @@ EOF_LIST
     # No authentication record at all is something an analyst must not have to notice.
     _auth=0
     for f in "$OUT_ROOT/[root]/var/log/auth.log"* "$OUT_ROOT/[root]/var/log/secure"* \
-             "$OUT_ROOT/[root]"/var/log/journal/*/* "$OUT_ROOT/[root]"/run/log/journal/*/*; do
+             "$OUT_ROOT/[root]"/var/log/journal/*/* "$OUT_ROOT/[root]"/run/log/journal/*/* \
+             "$OUT_ROOT/live_response/logs/unified_logs.sha256"; do
         [ -f "$f" ] && _auth=1
     done
     if [ "$_auth" = 0 ]; then
         INCOMPLETE=1
-        manifest auth_logs 'look for auth.log, secure or a journal' - disk - 0 '' 0 degraded 'no authentication log was found or readable on this host'
-        log '  no authentication log collected (no auth.log, secure or journal)' WARN
+        manifest auth_logs 'look for auth.log, secure, a journal or unified logs' - disk - 0 '' 0 degraded 'no authentication log was found or readable on this host'
+        log '  no authentication log collected (no auth.log, secure, journal or unified logs)' WARN
     fi
 }
 
@@ -674,6 +871,134 @@ collect_volatile() {
     log 'Collecting volatile artifacts (live captures)'
     LR="$OUT_ROOT/live_response"
     SYS="$LR/system"; NET="$LR/network"; PROC="$LR/process"
+    if [ "$OS" = linux ]; then live_linux; else live_bsd; fi
+}
+
+# opt <action> <file> <command...> : one live capture, if this host has the command.
+opt() {
+    _oa="$1"; _of="$2"; shift 2
+    have "$1" && run_step "$_oa" "$*" "$LR/$_of" volatile "$@"
+    return 0
+}
+# ... for a command that may have nothing to say, or complain about something normal.
+opt_quiet() {
+    _oa="$1"; _of="$2"; shift 2
+    # shellcheck disable=SC2016  # expanded by the inner shell
+    have "$1" && run_step "$_oa" "$*" "$LR/$_of" volatile sh -c '"$@" 2>&1; echo "# exit $?"' sh "$@"
+    return 0
+}
+
+live_bsd() {
+    opt date system/date.txt date
+    export TZ_NAME UTC_OFFSET
+    run_step date_utc 'date -u' "$SYS/date_utc.txt" volatile sh -c 'date -u; printf "tz=%s offset=%s\n" "$TZ_NAME" "$UTC_OFFSET"'
+
+    # --- Processes ---
+    opt processes process/ps_-axo_pid_user_lstart_args.txt ps -axo pid,user,lstart,args
+    opt process_parents process/ps_-axo_pid_ppid_user_comm.txt ps -axo pid,ppid,user,comm
+    opt process_usage process/ps_auxwww.txt ps auxwww
+
+    # --- Network ---
+    case "$OS" in
+        macos)
+            opt network_tcp network/netstat_-anv_-p_tcp.txt netstat -anv -p tcp
+            opt network_udp network/netstat_-anv_-p_udp.txt netstat -anv -p udp
+            opt_quiet network_processes network/lsof_-nPli.txt lsof -nPli
+            opt dns network/scutil_--dns.txt scutil --dns
+            opt proxy network/scutil_--proxy.txt scutil --proxy ;;
+        *)
+            opt network network/netstat_-an.txt netstat -an
+            opt network_processes network/sockstat.txt sockstat
+            opt neighbours_v6 network/ndp_-a.txt ndp -a ;;
+    esac
+    opt interfaces network/ifconfig_-a.txt ifconfig -a
+    opt routes network/netstat_-rn.txt netstat -rn
+    opt_quiet arp_cache network/arp_-a.txt arp -a
+    # A firewall that is off says so with an error, and that is an answer.
+    if [ "$IS_ROOT" = 1 ]; then
+        opt_quiet firewall network/pfctl_-s_all.txt pfctl -s all
+        [ "$OS" = freebsd ] && opt_quiet firewall_ipfw network/ipfw_list.txt ipfw list
+    fi
+
+    # --- Sessions / accounts ---
+    opt_quiet logins system/last.txt last
+    opt_quiet who system/who_-T.txt who -T
+    # shellcheck disable=SC2016  # an awk program
+    run_step uid0_accounts 'awk UID0 /etc/passwd' "$SYS/uid0_accounts.txt" volatile awk -F: '$3==0{print $1}' /etc/passwd
+    if [ "$OS" = macos ]; then
+        # The accounts of people are in the directory service and not in /etc/passwd.
+        opt accounts system/dscl_list_users_uid.txt dscl . -list /Users UniqueID
+        opt admins system/dscl_read_groups_admin.txt dscl . -read /Groups/admin
+    fi
+
+    # --- System ---
+    opt system_info system/uname_-a.txt uname -a
+    opt uptime system/uptime.txt uptime
+    [ "$IS_ROOT" = 1 ] && opt_quiet kernel_messages hardware/dmesg.txt dmesg
+    if [ "$OS" = macos ]; then
+        opt os_version system/sw_vers.txt sw_vers
+        opt_quiet kernel_extensions system/kextstat.txt kextstat
+        opt_quiet system_extensions system/systemextensionsctl_list.txt systemextensionsctl list
+        opt_quiet integrity_protection system/csrutil_status.txt csrutil status
+        opt_quiet gatekeeper system/spctl_--status.txt spctl --status
+        opt_quiet local_snapshots system/tmutil_listlocalsnapshots.txt tmutil listlocalsnapshots /
+    else
+        opt modules system/kldstat_-v.txt kldstat -v
+        opt_quiet jails system/jls_-v.txt jls -v
+    fi
+
+    # --- Storage ---
+    opt mounts storage/mount.txt mount
+    if [ -z "$DEAD_MOUNTS" ]; then opt disk_usage storage/df.txt df; else opt disk_usage storage/df.txt df -l; fi
+    [ "$OS" = macos ] && opt disks storage/diskutil_list.txt diskutil list
+    have zpool && opt_quiet pools storage/zpool_status_-v.txt zpool status -v
+
+    # --- Persistence live views ---
+    if [ "$OS" = macos ]; then
+        opt services system/launchctl_list.txt launchctl list
+        # Asks for a password unless it is root.
+        [ "$IS_ROOT" = 1 ] && opt_quiet login_items system/sfltool_dumpbtm.txt sfltool dumpbtm
+        [ "$IS_ROOT" = 1 ] && opt_quiet profiles system/profiles_show_-all.txt profiles show -all
+    else opt_quiet services system/service_-e.txt service -e; fi
+    run_step socket_files 'find /tmp /var/tmp -type s' "$SYS/socket_files.txt" volatile sh -c 'find /tmp/. /var/tmp/. -type s 2>/dev/null; echo "# end of list"'
+
+    # --- Installed software ---
+    if [ "$OS" = macos ]; then opt packages packages/pkgutil_--packages.txt pkgutil --packages
+    # Without -N it offers to install itself.
+    elif have pkg && pkg -N >/dev/null 2>&1; then opt packages packages/pkg_info.txt pkg info; fi
+
+    [ "$OS" = macos ] && capture_unified_logs
+    capture_containers docker
+    capture_containers podman
+
+    if [ "$PROFILE" = full ]; then
+        opt_quiet open_files process/lsof_-nPl.txt lsof -nPl
+        if [ "$OS" = freebsd ]; then
+            opt_quiet process_binaries process/procstat_-a_-b.txt procstat -a -b
+            opt_quiet process_files process/procstat_-a_-f.txt procstat -a -f
+        fi
+        run_step staging_recent 'recent files /tmp /var/tmp' "$SYS/staging_recent.txt" volatile sh -c 'find /tmp/. /var/tmp/. -type f -mtime -7 2>/dev/null | head -n 500; echo "# end of list"'
+    fi
+}
+
+# What other systems write under /var/log, macOS keeps in a database of its own. The system's
+# tool exports it as a folder that any Mac opens; its files are hashed as one list.
+capture_unified_logs() {
+    have log && [ "$IS_ROOT" = 1 ] || return 0
+    _days=3; [ "$PROFILE" = full ] && _days=30
+    export LR SHA_TOOL
+    # shellcheck disable=SC2016  # expanded by the inner shell
+    run_step unified_logs "log collect --last ${_days}d" "$LR/logs/unified_logs.sha256" volatile sh -c '
+        log collect --last "$1" --output "$LR/logs/unified_logs.logarchive" >&2 || exit 1
+        cd "$LR/logs" || exit 1
+        case "$SHA_TOOL" in
+            sha256sum) find unified_logs.logarchive -type f -exec sha256sum {} + ;;
+            openssl) find unified_logs.logarchive -type f -exec openssl dgst -sha256 -r {} + ;;
+            *) find unified_logs.logarchive -type f -exec shasum -a 256 {} + ;;
+        esac' sh "${_days}d"
+}
+
+live_linux() {
 
     # --- Clock, before anything else, so every other capture can be placed against it ---
     run_step date 'date' "$SYS/date.txt" volatile date
@@ -929,6 +1254,8 @@ compress_collection() {
     fi
     if [ "$KEEP_FOLDER" = 0 ]; then
         log '  archive verified; removing working folder (use --keep-folder to retain it)'
+        # A copy keeps the immutable flag of the original, and then cannot be deleted.
+        have chflags && chflags -R 0 "$OUT_ROOT" 2>/dev/null
         rm -rf "$OUT_ROOT"
     else log '  archive verified'; fi
 }
@@ -1009,6 +1336,7 @@ trap 'interrupted HUP' HUP
 log "Artifact-extract $COLLECTOR_VERSION starting on $HOSTNAME_V"
 log "Root: $IS_ROOT | Profile: $PROFILE | Categories:$SELECTED"
 log "Output: $OUT_ROOT"
+case "$OS" in linux|macos|freebsd) ;; *) log "Not tested on $OS: only what is common to every Unix will be collected." WARN ;; esac
 [ "$IS_ROOT" = 0 ] && log 'Not root - disk collection will be partial (steps marked degraded).' WARN
 
 if [ -z "$SHA_TOOL" ]; then
