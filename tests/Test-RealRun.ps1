@@ -62,6 +62,32 @@ $f = @(Find-Collected '\$LogFile')[0]
 Assert-That ($f -and [Text.Encoding]::ASCII.GetString((Get-Head $f.FullName 4)) -eq 'RSTR') '$LogFile starts with a restart page'
 $f = @(Find-Collected '\Security.evtx')[0]
 Assert-That ($f -and [Text.Encoding]::ASCII.GetString((Get-Head $f.FullName 7)) -eq 'ElfFile') 'Security.evtx is an event log'
+$f = @(Find-Collected '\$Boot')[0]
+Assert-That ($f -and [Text.Encoding]::ASCII.GetString((Get-Head $f.FullName 7), 3, 4) -eq 'NTFS') '$Boot is a boot sector'
+$f = @(Find-Collected '\$Secure_$SDS')[0]
+Assert-That ($f -and [BitConverter]::ToUInt32((Get-Head $f.FullName 8), 4) -eq 0x100) '$SDS starts with the first descriptor'
+# The journal is optional; when it is there, its first record must make sense.
+$f = @(Find-Collected '\$Extend\$J')[0]
+if ($f) {
+    $b = Get-Head $f.FullName 1048576; $at = 0
+    while ($at + 64 -lt $b.Length -and [BitConverter]::ToUInt32($b, $at) -eq 0) { $at += 8 }
+    $len = [BitConverter]::ToUInt32($b, $at)
+    Assert-That ([BitConverter]::ToUInt16($b, $at + 4) -in 2, 3 -and $len -ge 64 -and $len -lt 1024) '$J holds change records' "(at $at, length $len)"
+    Write-Host "        $($f.Length) bytes"
+}
+else { Assert-That (@($entries | Where-Object { $_.command -like '*$UsnJrnl*' -and $_.message -like '*no change journal*' }).Count -gt 0) 'no $J, and the manifest says why' }
+Assert-That (@(Find-Collected '\ServiceProfiles\NetworkService\NTUSER.DAT').Count -eq 1) 'the registry of the accounts of services'
+if (Test-Path -LiteralPath (Join-Path $root 'volatile')) {
+    $v = Join-Path $root 'volatile'
+    $p = @(Import-Csv (Join-Path $v 'process_details.csv'))
+    Assert-That (@($p | Where-Object { $_.Sha256.Length -eq 64 }).Count -gt 20 -and @($p | Where-Object { $_.SignatureStatus -eq 'Valid' }).Count -gt 20 -and @($p | Where-Object { $_.User -like '*\SYSTEM' }).Count -gt 5) `
+        'running programs have owner, hash and signature' "($($p.Count))"
+    Assert-That (@([System.IO.File]::ReadAllLines((Join-Path $v 'named_pipes.txt')) -like '*\lsass').Count -eq 1) 'named pipes are listed'
+    $w = @([System.IO.File]::ReadAllLines((Join-Path $v 'wmi_subscriptions.ndjson')) | ForEach-Object { $_ | ConvertFrom-Json })
+    Assert-That ($w.Count -ge 6 -and @($w | Where-Object { $_.PSObject.Properties['Error'] }).Count -eq 0) 'WMI subscriptions could be read' "($($w.Count))"
+    Assert-That (@(Import-Csv (Join-Path $v 'net_udp.csv')).Count -gt 0) 'UDP endpoints are listed'
+    if ($meta.profile -eq 'full') { Assert-That (@(Import-Csv (Join-Path $v 'process_modules.csv')).Count -gt 500) 'and the libraries of each process' }
+}
 Assert-That (@($entries | Where-Object { $_.action -eq 'vss_snapshot' -and $_.status -ne 'ok' }).Count -eq 0) 'shadow copy available' `
     (($entries | Where-Object { $_.action -eq 'vss_snapshot' } | ForEach-Object { $_.message }) -join ' | ')
 

@@ -25,7 +25,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$script:CollectorVersion = '0.7.2'
+$script:CollectorVersion = '0.7.3'
 
 if ($Help) {
     @"
@@ -669,7 +669,7 @@ function Remove-ShadowSnapshot {
     try { if ($Snap.Cim) { Remove-CimInstance -InputObject $Snap.Cim -ErrorAction SilentlyContinue } } catch { }
 }
 
-# --- Raw NTFS metafile extraction ($MFT, $LogFile) ----------------------------------
+# --- Raw NTFS metafile extraction ($MFT, $J, $LogFile) -------------------------------
 # NTFS metadata files cannot be copied with file APIs, not even out of a shadow copy.
 # The volume is opened raw, the boot sector gives the MFT location, and MFT record 0
 # describes where the $MFT itself lives on disk as a list of data runs.
@@ -884,9 +884,65 @@ function Get-NtfsStream {
     return @{ Runs = $runs; RealSize = $size }
 }
 
+# The entries of one node of a folder's index, looking for a name. $Header is where the node
+# header is: the first entry and the end of the last one are counted from it.
+function Find-NtfsIndexEntry {
+    param([byte[]]$Node, [int]$Header, [string]$Name)
+    $p = $Header + [int][BitConverter]::ToUInt32($Node, $Header)
+    $end = [math]::Min($Node.Length, $Header + [int][BitConverter]::ToUInt32($Node, $Header + 4))
+    while ($p + 0x10 -le $end) {
+        $len = [int][BitConverter]::ToUInt16($Node, $p + 8)
+        # The last entry has no name, only this mark.
+        if ($len -lt 0x10 -or ($Node[$p + 12] -band 2)) { break }
+        if ($len -ge 0x52) {
+            $chars = [int]$Node[$p + 0x50]
+            if ($p + 0x52 + (2 * $chars) -le $end -and [System.Text.Encoding]::Unicode.GetString($Node, $p + 0x52, 2 * $chars) -eq $Name) {
+                return ([BitConverter]::ToInt64($Node, $p) -band 0xFFFFFFFFFFFFL)
+            }
+        }
+        $p += $len
+    }
+    return $null
+}
+
+# The MFT record number of a file in a folder, or $null. Windows does not open the folders of
+# the file system itself, such as $Extend, so their index is read here: a small one is inside
+# the record, a larger one in blocks of its own.
+function Get-NtfsChildRecord {
+    param($Vol, [long]$Folder, [string]$Name)
+    $rec = Read-MftRecord -Vol $Vol -Number $Folder
+    $blockSize = 4096
+    $pos = [int][BitConverter]::ToUInt16($rec, 0x14)
+    while ($pos -lt $rec.Length - 8) {
+        $type = [BitConverter]::ToUInt32($rec, $pos)
+        $len = [int][BitConverter]::ToUInt32($rec, $pos + 4)
+        if ($type -eq [uint32]::MaxValue -or $len -le 0) { break }
+        if ($type -eq 0x90) {
+            $value = $pos + [BitConverter]::ToUInt16($rec, $pos + 0x14)
+            $blockSize = [int][BitConverter]::ToUInt32($rec, $value + 8)
+            $found = Find-NtfsIndexEntry -Node $rec -Header ($value + 0x10) -Name $Name
+            if ($null -ne $found) { return $found }
+        }
+        $pos += $len
+    }
+    $blocks = Get-NtfsDataRuns -Record $rec -StreamName '$I30' -Type 0xA0
+    if (-not $blocks) { return $null }
+    $all = Read-NtfsRuns -Vol $Vol -Data $blocks
+    for ($at = 0; $at + $blockSize -le $all.Length; $at += $blockSize) {
+        if ([System.Text.Encoding]::ASCII.GetString($all, $at, 4) -ne 'INDX') { continue }
+        $node = New-Object byte[] $blockSize
+        [Array]::Copy($all, $at, $node, 0, $blockSize)
+        $found = Find-NtfsIndexEntry -Node (Invoke-NtfsFixup -Record $node) -Header 0x18 -Name $Name
+        if ($null -ne $found) { return $found }
+    }
+    return $null
+}
+
 # Write an NTFS metafile (by MFT record number) out to disk, following its data runs.
+# -SkipHole leaves out what is no longer there at the beginning. The change journal only grows
+# and Windows frees its oldest part, so it says to be many GB and holds a few MB.
 function Export-NtfsMetafile {
-    param($Vol, [long]$RecordNumber, [string]$StreamName, [string]$Target)
+    param($Vol, [long]$RecordNumber, [string]$StreamName, [string]$Target, [switch]$SkipHole)
     $data = Get-NtfsStream -Vol $Vol -RecordNumber $RecordNumber -StreamName $StreamName
     if (-not $data) { throw "no non-resident data stream '$StreamName' in record $RecordNumber" }
 
@@ -897,9 +953,12 @@ function Export-NtfsMetafile {
     try {
         $left = [long]$data.RealSize
         $buf = New-Object byte[] $chunkMax
+        $begun = -not $SkipHole
         foreach ($run in $data.Runs) {
             if ($left -le 0) { break }
             $runBytes = [long]$run.Clusters * $Vol.ClusterSize
+            if (-not $begun -and $run.Lcn -lt 0) { $left -= $runBytes; continue }
+            $begun = $true
             if ($run.Lcn -lt 0) {
                 # Sparse run: the file occupies the range but no clusters are allocated.
                 [Array]::Clear($buf, 0, $buf.Length)
@@ -953,10 +1012,25 @@ function Collect-RawNtfs {
     }
     try {
         Write-Log ("  $Letter from {0}: {1}-byte clusters, {2}-byte MFT records" -f $from, $vol.ClusterSize, $vol.RecordSize)
-        foreach ($m in @(@{ N = 0; F = '$MFT' }, @{ N = 2; F = '$LogFile' })) {
+        # N: the record, always the same one. S: the stream in it.
+        $files = @(@{ N = 0; F = '$MFT'; S = '' }, @{ N = 2; F = '$LogFile'; S = '' }, @{ N = 7; F = '$Boot'; S = '' }, @{ N = 9; F = '$Secure_$SDS'; S = '$SDS' })
+        foreach ($m in $files) {
             $target = Get-CollectionPath "${Letter}:\$($m.F)"
             Invoke-Step -Action 'ntfs_raw' -Category 'disk' -Command ("raw read {0}:\{1} (MFT record {2})" -f $Letter, $m.F, $m.N) `
-                -Target $target -Script { Export-NtfsMetafile -Vol $vol -RecordNumber $m.N -StreamName '' -Target $target }
+                -Target $target -Script { Export-NtfsMetafile -Vol $vol -RecordNumber $m.N -StreamName $m.S -Target $target }
+        }
+        # The change journal is optional, and its record a different one on each volume.
+        $journal = $null; $why = 'this volume has no change journal'; $status = 'skipped'
+        try { $journal = Get-NtfsChildRecord -Vol $vol -Folder 11 -Name '$UsnJrnl' } catch { $why = $_.Exception.Message; $status = 'error' }
+        if ($null -eq $journal) {
+            Write-Manifest -Action 'ntfs_raw' -Command ('raw read {0}:\$Extend\$UsnJrnl:$J' -f $Letter) -Target $null -Category 'disk' `
+                -ExitCode $null -Bytes 0 -Sha256 $null -DurationMs 0 -Status $status -Message $why
+            Write-Log ('  {0}:\$Extend\$UsnJrnl:$J - {1}' -f $Letter, $why) 'WARN'
+        }
+        else {
+            $target = Get-CollectionPath ('{0}:\$Extend\$J' -f $Letter)
+            Invoke-Step -Action 'ntfs_raw' -Category 'disk' -Command ('raw read {0}:\$Extend\$UsnJrnl:$J (MFT record {1}), without the freed part' -f $Letter, $journal) `
+                -Target $target -Script { Export-NtfsMetafile -Vol $vol -RecordNumber $journal -StreamName '$J' -Target $target -SkipHole }
         }
     }
     finally { if ($vol -and $vol.Stream) { $vol.Stream.Dispose() } }
@@ -1158,7 +1232,7 @@ function Collect-Disk {
                 -Message $(if ($snap) { $script:VssDiag } else { "shadow copy unavailable: $script:VssDiag" })
         }
         Collect-DiskFiles -Profiles $profiles -Volumes $volumes
-        Write-Log 'Extracting NTFS metafiles ($MFT, $LogFile) by raw volume read...'
+        Write-Log 'Extracting NTFS metafiles ($MFT, $UsnJrnl:$J, $LogFile...) by raw volume read...'
         foreach ($letter in $volumes) {
             $device = if ($script:Snapshots[$letter]) { $script:Snapshots[$letter].Cim.DeviceObject } else { '' }
             Collect-RawNtfs -Letter $letter -Device $device
@@ -1168,7 +1242,6 @@ function Collect-Disk {
         foreach ($snap in @($script:Snapshots.Values)) { Remove-ShadowSnapshot $snap }
         $script:Snapshots.Clear()
     }
-    # NOTE: $UsnJrnl:$J still to come - it needs the $Extend index walked to find the record.
 }
 
 # What is collected is this list; everything else in this script is how. Paths name the live
@@ -1189,6 +1262,8 @@ $script:Catalog = @(
     @{ Id = 'win_amcache'; Kind = 'hive'; Path = '%systemroot%\AppCompat\Programs\Amcache.hve'; Admin = $true; History = $true }
     # win_regback: What did the registry look like before?
     @{ Id = 'win_regback'; Kind = 'tree'; Path = '%system32%\config\RegBack' }
+    # win_service_hives: What did the accounts of services run and open? A program that broke in through one leaves its traces here.
+    @{ Id = 'win_service_hives'; Kind = 'hive'; Path = '%services%\NTUSER.DAT'; Admin = $true; History = $true }
     # win_event_logs: Who logged on, what was installed and what was alerted on? Every channel, not a selection.
     @{ Id = 'win_event_logs'; Kind = 'event_logs'; Path = '%system32%\winevt\Logs'; Filter = '*.evtx'; History = $true }
     # win_defender_log: What did Microsoft Defender scan, block or have excluded?
@@ -1212,8 +1287,13 @@ $script:Catalog = @(
     # win_powershell_history: What did each user type in PowerShell?
     @{ Id = 'win_powershell_history'; Kind = 'file'; Path = '%user%\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt' }
     # win_error_reports: Which programs crashed, and from which path? Outlives the program itself.
-    @{ Id = 'win_error_reports'; Kind = 'tree'; Path = '%programdata%\Microsoft\Windows\WER\ReportArchive'; Profiles = 'full', 'ransomware' }
-    @{ Id = 'win_error_reports'; Kind = 'tree'; Path = '%programdata%\Microsoft\Windows\WER\ReportQueue'; Profiles = 'full', 'ransomware' }
+    @{ Id = 'win_error_reports'; Kind = 'tree'; Path = '%programdata%\Microsoft\Windows\WER\ReportArchive' }
+    @{ Id = 'win_error_reports'; Kind = 'tree'; Path = '%programdata%\Microsoft\Windows\WER\ReportQueue' }
+    @{ Id = 'win_error_reports'; Kind = 'tree'; Path = '%user%\AppData\Local\Microsoft\Windows\WER' }
+    # win_powershell_other: What was typed in other PowerShell consoles, by service accounts, or left unsaved in its editor?
+    @{ Id = 'win_powershell_other'; Kind = 'tree'; Path = '%user%\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine'; Filter = '*_history.txt', '*.ps1' }
+    @{ Id = 'win_powershell_other'; Kind = 'tree'; Path = '%services%\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine'; Filter = '*_history.txt', '*.ps1' }
+    @{ Id = 'win_powershell_other'; Kind = 'tree'; Path = '%user%\AppData\Local\Microsoft_Corporation'; Filter = '*_history.txt', '*.ps1' }
     # win_scheduled_tasks: Which tasks are scheduled, and what do they run?
     @{ Id = 'win_scheduled_tasks'; Kind = 'tree'; Path = '%system32%\Tasks' }
     @{ Id = 'win_scheduled_tasks'; Kind = 'tree'; Path = '%systemroot%\SysWOW64\Tasks' }
@@ -1223,7 +1303,25 @@ $script:Catalog = @(
     @{ Id = 'win_startup_folders'; Kind = 'tree'; Path = '%programdata%\Microsoft\Windows\Start Menu\Programs\Startup' }
     @{ Id = 'win_startup_folders'; Kind = 'tree'; Path = '%user%\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup' }
     # win_wmi_repository: Is anything persisting through WMI event subscriptions?
-    @{ Id = 'win_wmi_repository'; Kind = 'tree'; Path = '%system32%\wbem\Repository'; Profiles = 'full', 'ransomware'; Admin = $true }
+    @{ Id = 'win_wmi_repository'; Kind = 'tree'; Path = '%system32%\wbem\Repository'; Admin = $true }
+    # win_powershell_profiles: Does something run whenever PowerShell starts?
+    @{ Id = 'win_powershell_profiles'; Kind = 'file'; Path = '%system32%\WindowsPowerShell\v1.0\profile.ps1' }
+    @{ Id = 'win_powershell_profiles'; Kind = 'file'; Path = '%system32%\WindowsPowerShell\v1.0\Microsoft.PowerShell_profile.ps1' }
+    @{ Id = 'win_powershell_profiles'; Kind = 'file'; Path = '%user%\Documents\WindowsPowerShell\profile.ps1' }
+    @{ Id = 'win_powershell_profiles'; Kind = 'file'; Path = '%user%\Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1' }
+    @{ Id = 'win_powershell_profiles'; Kind = 'file'; Path = '%user%\Documents\PowerShell\profile.ps1' }
+    @{ Id = 'win_powershell_profiles'; Kind = 'file'; Path = '%user%\Documents\PowerShell\Microsoft.PowerShell_profile.ps1' }
+    # win_powershell_jobs: Which jobs did PowerShell schedule, and what did they return?
+    @{ Id = 'win_powershell_jobs'; Kind = 'tree'; Path = '%user%\AppData\Local\Microsoft\Windows\PowerShell\ScheduledJobs' }
+    @{ Id = 'win_powershell_jobs'; Kind = 'tree'; Path = '%services%\AppData\Local\Microsoft\Windows\PowerShell\ScheduledJobs' }
+    # win_at_log: When did the tasks in the old format run?
+    @{ Id = 'win_at_log'; Kind = 'file'; Path = '%systemroot%\SchedLgU.txt' }
+    @{ Id = 'win_at_log'; Kind = 'file'; Path = '%systemroot%\Tasks\SchedLgU.txt' }
+    # win_group_policy: Which policies and scripts of start, stop and logon does this host apply?
+    @{ Id = 'win_group_policy'; Kind = 'tree'; Path = '%system32%\GroupPolicy' }
+    @{ Id = 'win_group_policy'; Kind = 'tree'; Path = '%system32%\GroupPolicyUsers' }
+    # win_sysvol: Which policies, tasks and scripts does this domain controller give to the whole domain?
+    @{ Id = 'win_sysvol'; Kind = 'tree'; Path = '%systemroot%\SYSVOL\domain'; Filter = '*.xml', '*.ini', '*.inf', '*.pol', '*.bat', '*.cmd', '*.ps1', '*.vbs', '*.js'; Profiles = 'full', 'dc' }
     # win_recent_files: Which files and folders did each user open?
     @{ Id = 'win_recent_files'; Kind = 'tree'; Path = '%user%\AppData\Roaming\Microsoft\Windows\Recent' }
     # win_chromium_history: Which sites did each user visit, and what did they download? Every browser profile, not just the default.
@@ -1238,7 +1336,18 @@ $script:Catalog = @(
     # win_recycle_bin: What was deleted, from where and when? The deleted content itself ($R) is not taken.
     @{ Id = 'win_recycle_bin'; Kind = 'tree'; Path = '%volume%\$Recycle.Bin'; Filter = '$I*' }
     # win_search_index: Which files existed that no longer do?
-    @{ Id = 'win_search_index'; Kind = 'tree'; Path = '%programdata%\Microsoft\Search\Data\Applications\Windows'; Filter = 'Windows.edb', 'Windows*.db', 'Windows*.db-wal', 'Windows*.db-shm', '*.jtx', 'edb*.log', '*.jrs', 'edb.chk'; Profiles = 'full'; Admin = $true }
+    @{ Id = 'win_search_index'; Kind = 'tree'; Path = '%programdata%\Microsoft\Search\Data\Applications\Windows'; Filter = 'Windows.edb', 'Windows*.db', 'Windows*.db-wal', 'Windows*.db-shm', '*.jtx', 'edb*.log', '*.jrs', 'edb.chk'; Profiles = 'full', 'ransomware'; Admin = $true }
+    # win_shortcuts: Which documents were opened from Office, and what do the shortcuts on the desktop start?
+    @{ Id = 'win_shortcuts'; Kind = 'tree'; Path = '%user%\AppData\Roaming\Microsoft\Office\Recent'; Filter = '*.lnk', '*.url', 'index.dat' }
+    @{ Id = 'win_shortcuts'; Kind = 'tree'; Path = '%user%\AppData\Roaming\Microsoft\Internet Explorer\Quick Launch'; Filter = '*.lnk', '*.url', 'index.dat' }
+    @{ Id = 'win_shortcuts'; Kind = 'tree'; Path = '%user%\Desktop'; Filter = '*.lnk', '*.url', 'index.dat' }
+    # win_notepad: What is in the tabs of Notepad, saved or not? (Windows 11)
+    @{ Id = 'win_notepad'; Kind = 'tree'; Path = '%user%\AppData\Local\Packages\Microsoft.WindowsNotepad_8wekyb3d8bbwe\LocalState'; Filter = '*.bin' }
+    # win_other_chromium_history: The same as in Chrome, in the other browsers made from it.
+    @{ Id = 'win_other_chromium_history'; Kind = 'tree'; Path = '%user%\AppData\Local\BraveSoftware\Brave-Browser\User Data'; Filter = 'History', 'History-journal', 'History-wal', 'History-shm'; Admin = $true }
+    @{ Id = 'win_other_chromium_history'; Kind = 'tree'; Path = '%user%\AppData\Local\Vivaldi\User Data'; Filter = 'History', 'History-journal', 'History-wal', 'History-shm'; Admin = $true }
+    @{ Id = 'win_other_chromium_history'; Kind = 'tree'; Path = '%user%\AppData\Local\Chromium\User Data'; Filter = 'History', 'History-journal', 'History-wal', 'History-shm'; Admin = $true }
+    @{ Id = 'win_other_chromium_history'; Kind = 'tree'; Path = '%user%\AppData\Roaming\Opera Software'; Filter = 'History', 'History-journal', 'History-wal', 'History-shm'; Admin = $true }
     # win_bits: What was downloaded in the background?
     @{ Id = 'win_bits'; Kind = 'tree'; Path = '%programdata%\Microsoft\Network\Downloader'; Admin = $true }
     # win_hosts: Has name resolution been altered?
@@ -1248,7 +1357,7 @@ $script:Catalog = @(
     # win_setupapi: Which devices were connected for the first time, and when?
     @{ Id = 'win_setupapi'; Kind = 'tree'; Path = '%systemroot%\INF'; Filter = 'setupapi*.log' }
     # win_user_access_logging: Which users and addresses used each role of this server?
-    @{ Id = 'win_user_access_logging'; Kind = 'tree'; Path = '%system32%\LogFiles\Sum'; Profiles = 'full', 'ransomware', 'dc' }
+    @{ Id = 'win_user_access_logging'; Kind = 'tree'; Path = '%system32%\LogFiles\Sum' }
     # win_anydesk: Who connected with AnyDesk, from which address, and which files were moved?
     @{ Id = 'win_anydesk'; Kind = 'tree'; Path = '%programdata%\AnyDesk'; Filter = '*.trace*', '*.conf', '*.txt' }
     @{ Id = 'win_anydesk'; Kind = 'tree'; Path = '%user%\AppData\Roaming\AnyDesk'; Filter = '*.trace*', '*.conf', '*.txt' }
@@ -1395,6 +1504,68 @@ function Collect-DiskFiles {
     }
 }
 
+# Who runs each program, and which file it is. Each file is read once, however many processes
+# it has. Checking a signature can take a third of a second, so there is a limit for all of them
+# together, and those outside the Windows folder go first.
+function Get-ProcessDetails {
+    param([int]$SignatureSeconds = 30)
+    # The owner by WMI is one slow call per process. This needs elevation; without it, they
+    # would nearly all be unknown anyway.
+    $owner = @{}
+    try { foreach ($p in (Get-Process -IncludeUserName -ErrorAction Stop)) { $owner[[int]$p.Id] = $p.UserName } } catch { }
+    $running = @(Get-CimInstance Win32_Process)
+    $files = @{}
+    $paths = @($running | ForEach-Object { [string]$_.ExecutablePath } | Where-Object { $_ } | Select-Object -Unique)
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    foreach ($path in ($paths | Sort-Object { $_.StartsWith("$env:SystemRoot\", [StringComparison]::OrdinalIgnoreCase) })) {
+        $f = @{ Sha256 = ''; Signature = ''; Signer = ''; Created = ''; Modified = ''; Size = ''; Note = '' }
+        $files[$path] = $f
+        try {
+            $i = New-Object System.IO.FileInfo($path)
+            if (-not $i.Exists) { throw 'the file is no longer there' }
+            $f.Size = $i.Length; $f.Created = $i.CreationTimeUtc.ToString('o'); $f.Modified = $i.LastWriteTimeUtc.ToString('o')
+            if ($clock.Elapsed.TotalSeconds -lt $SignatureSeconds) {
+                $s = Get-AuthenticodeSignature -LiteralPath $path -ErrorAction Stop
+                $f.Signature = [string]$s.Status
+                if ($s.SignerCertificate) { $f.Signer = $s.SignerCertificate.Subject }
+            }
+            else { $f.Note = "signature not checked: over the limit of $SignatureSeconds s" }
+        }
+        catch { $f.Note = $_.Exception.GetBaseException().Message }
+    }
+    foreach ($path in $paths) {
+        if ($files[$path].Size -eq '') { continue }
+        try { $files[$path].Sha256 = Get-FileDigest $path } catch { $files[$path].Note = $_.Exception.GetBaseException().Message }
+    }
+    foreach ($p in $running) {
+        $path = [string]$p.ExecutablePath
+        $f = if ($path) { $files[$path] } else { @{} }
+        [pscustomobject]@{ ProcessId = $p.ProcessId; Name = $p.Name; User = $owner[[int]$p.ProcessId]; ExecutablePath = $path; Sha256 = $f.Sha256
+            SignatureStatus = $f.Signature; Signer = $f.Signer; FileSize = $f.Size; FileCreatedUtc = $f.Created; FileModifiedUtc = $f.Modified; Note = $f.Note }
+    }
+}
+
+# What WMI runs on its own when something happens, one JSON object per line.
+function Get-WmiSubscriptions {
+    foreach ($ns in 'root\subscription', 'root\default') {
+        foreach ($class in '__EventFilter', '__EventConsumer', '__FilterToConsumerBinding') {
+            $row = [ordered]@{ Namespace = $ns; Query = $class }
+            try { $found = @(Get-CimInstance -Namespace $ns -ClassName $class -ErrorAction Stop) }
+            catch { $row.Error = $_.Exception.Message; ConvertTo-Json $row -Compress; continue }
+            $row.Count = $found.Count; ConvertTo-Json $row -Compress
+            foreach ($i in $found) {
+                $row = [ordered]@{ Namespace = $ns; Class = $i.CimClass.CimClassName }
+                foreach ($p in $i.CimInstanceProperties) {
+                    if ($null -eq $p.Value) { continue }
+                    $row[$p.Name] = if ($p.Name -eq 'CreatorSID') { (New-Object System.Security.Principal.SecurityIdentifier([byte[]]$p.Value, 0)).Value }
+                    elseif ($p.Value -is [Microsoft.Management.Infrastructure.CimInstance]) { [string]$p.Value } else { $p.Value }
+                }
+                ConvertTo-Json $row -Compress
+            }
+        }
+    }
+}
+
 function Collect-Volatile {
     Write-Log 'Collecting volatile artifacts (live captures)'
     $v = Join-Path $outRoot 'volatile'
@@ -1412,7 +1583,7 @@ function Collect-Volatile {
         -Target (Join-Path $v 'processes.csv') `
         -Script {
             Get-CimInstance Win32_Process |
-                Select-Object ProcessId, ParentProcessId, Name, CommandLine, ExecutablePath, CreationDate |
+                Select-Object ProcessId, ParentProcessId, Name, CommandLine, ExecutablePath, CreationDate, SessionId |
                 Export-Csv -Path (Join-Path $v 'processes.csv') -NoTypeInformation -Encoding UTF8
         }
 
@@ -1420,9 +1591,21 @@ function Collect-Volatile {
         -Target (Join-Path $v 'net_connections.csv') `
         -Script {
             Get-NetTCPConnection -ErrorAction SilentlyContinue |
-                Select-Object LocalAddress, LocalPort, RemoteAddress, RemotePort, State, OwningProcess |
+                Select-Object LocalAddress, LocalPort, RemoteAddress, RemotePort, State, OwningProcess, CreationTime |
                 Export-Csv -Path (Join-Path $v 'net_connections.csv') -NoTypeInformation -Encoding UTF8
         }
+
+    Invoke-Step -Action 'network_udp' -Category 'volatile' -Command 'Get-NetUDPEndpoint' `
+        -Target (Join-Path $v 'net_udp.csv') `
+        -Script {
+            Get-NetUDPEndpoint -ErrorAction SilentlyContinue |
+                Select-Object LocalAddress, LocalPort, OwningProcess, CreationTime |
+                Export-Csv -Path (Join-Path $v 'net_udp.csv') -NoTypeInformation -Encoding UTF8
+        }
+    # Many implants talk to each other through one with a known name.
+    Invoke-Step -Action 'named_pipes' -Category 'volatile' -Command 'list \\.\pipe\' `
+        -Target (Join-Path $v 'named_pipes.txt') `
+        -Script { [System.IO.File]::WriteAllLines((Join-Path $v 'named_pipes.txt'), [string[]]@([System.IO.Directory]::GetFiles('\\.\pipe\') | Sort-Object)) }
 
     Invoke-Step -Action 'arp' -Category 'volatile' -Command 'arp -a' `
         -Target (Join-Path $v 'arp.txt') `
@@ -1430,6 +1613,15 @@ function Collect-Volatile {
     Invoke-Step -Action 'dns_cache' -Category 'volatile' -Command 'Get-DnsClientCache' `
         -Target (Join-Path $v 'dns_cache.csv') `
         -Script { Get-DnsClientCache -ErrorAction SilentlyContinue | Export-Csv -Path (Join-Path $v 'dns_cache.csv') -NoTypeInformation -Encoding UTF8 }
+
+    # Apart from the list of processes, which should not wait for this.
+    Invoke-Step -Action 'process_details' -Category 'volatile' -Command 'owner, SHA-256 and signature of each running program' `
+        -Target (Join-Path $v 'process_details.csv') `
+        -Script { Get-ProcessDetails | Export-Csv -Path (Join-Path $v 'process_details.csv') -NoTypeInformation -Encoding UTF8 }
+
+    Invoke-Step -Action 'wmi_subscriptions' -Category 'volatile' -Command 'Get-CimInstance __EventFilter, __EventConsumer, __FilterToConsumerBinding' `
+        -Target (Join-Path $v 'wmi_subscriptions.ndjson') `
+        -Script { [System.IO.File]::WriteAllLines((Join-Path $v 'wmi_subscriptions.ndjson'), [string[]]@(Get-WmiSubscriptions)) }
 
     Invoke-Step -Action 'services' -Category 'volatile' -Command 'Get-CimInstance Win32_Service' `
         -Target (Join-Path $v 'services.csv') `
@@ -1481,13 +1673,15 @@ function Collect-Volatile {
             }
         }
 
-    Invoke-Step -Action 'network_config' -Category 'volatile' -Command 'ipconfig /all; route print' `
+    Invoke-Step -Action 'network_config' -Category 'volatile' -Command 'ipconfig /all; route print; netsh interface portproxy show all' `
         -Target (Join-Path $v 'network_config.txt') `
         -Script {
             $o = Join-Path $v 'network_config.txt'
             Save-NativeOutput -Path $o -Exe 'ipconfig.exe' -Arguments '/all' -IgnoreExitCode
             "`n==== route print ====" | Out-File -FilePath $o -Append -Encoding UTF8
             Save-NativeOutput -Path $o -Exe 'route.exe' -Arguments 'print' -Append -IgnoreExitCode
+            "`n==== netsh interface portproxy show all ====" | Out-File -FilePath $o -Append -Encoding UTF8
+            Save-NativeOutput -Path $o -Exe 'netsh.exe' -Arguments 'interface', 'portproxy', 'show', 'all' -Append -IgnoreExitCode
         }
 
     Invoke-Step -Action 'smb' -Category 'volatile' -Command 'Get-SmbShare/Session; net use' `
@@ -1508,6 +1702,16 @@ function Collect-Volatile {
         -Script { Save-NativeOutput -Path (Join-Path $v 'systeminfo.txt') -Exe 'systeminfo.exe' }
 
     if ($Profile -eq 'full') {
+        # A library loaded from beside a legitimate program shows here and nowhere else.
+        Invoke-Step -Action 'process_modules' -Category 'volatile' -Command 'Get-Process, modules' `
+            -Target (Join-Path $v 'process_modules.csv') `
+            -Script {
+                Get-Process | ForEach-Object {
+                    $p = $_
+                    # Protected processes do not let anybody look.
+                    try { foreach ($m in $p.Modules) { [pscustomobject]@{ ProcessId = $p.Id; Name = $p.ProcessName; Module = $m.FileName; Base = '0x{0:x}' -f [long]$m.BaseAddress; Size = $m.ModuleMemorySize } } } catch { }
+                } | Export-Csv -Path (Join-Path $v 'process_modules.csv') -NoTypeInformation -Encoding UTF8
+            }
         Invoke-Step -Action 'drivers' -Category 'volatile' -Command 'driverquery /v /fo csv' `
             -Target (Join-Path $v 'drivers.csv') `
             -Script { Save-NativeOutput -Path (Join-Path $v 'drivers.csv') -Exe 'driverquery.exe' -Arguments '/v', '/fo', 'csv' }

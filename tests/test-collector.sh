@@ -225,7 +225,7 @@ echo 'Catalog'
 HOMES="$T/homes"; mkdir -p "$HOMES/one/.ssh" "$HOMES/t[w]o"; : > "$HOMES/one/.ssh/id.pub"; : > "$HOMES/t[w]o/.bashrc"
 # shellcheck disable=SC2016  # expanded by the generated script
 {
-    sed -n '/^catalog() {/,/^}/p; /^passwd_homes() /p; /^collect_entry() {/,/^}/p; /^collect_disk() {/,/^}/p' "$COLLECTOR"
+    sed -n '/^catalog() {/,/^}/p; /^passwd_homes() /p; /^collect_tree() /p; /^collect_entry() {/,/^}/p; /^collect_disk() {/,/^}/p' "$COLLECTOR"
     cat <<'REQUESTS'
 log() { :; }
 manifest() { :; }
@@ -235,6 +235,7 @@ copy_journal() { echo journal; }
 check_disk_access() { :; }
 copy_artifact() { echo "file $1"; cat >/dev/null; }     # as greedy as a command can be
 copy_tree() { d=$1; n=$2; shift 2; echo "tree $d $n $*"; }
+copy_limited() { d=$1; n=$2; shift 2; echo "up to $_max MB: tree $d $n $*"; }
 OUT_ROOT=/nonexistent; PROFILE=quick; HOME_DIRS="$HOMES/*"; PASSWD_FILE=${2:-/nonexistent}; OS=$1
 for IS_ROOT in 1 0; do collect_disk </dev/null | sed "s/^/root=$IS_ROOT | /; s/ *\$//"; done
 REQUESTS
@@ -278,6 +279,16 @@ PASSWD
 $SH_UNDER_TEST "$T/requests.sh" linux "$T/passwd" | sed -n 's/^root=1 | file \(.*\)\/\.bash_history$/\1/p' | sed "s#^$T/##; s#^.*/srv/#srv/#" > "$T/homes-asked"
 check 'the homes in /etc/passwd are added, each once' eq "$(tr '\n' ';' < "$T/homes-asked")" 'homes/one;homes/t[w]o;srv/web site;srv/plain;'
 check '... and none of their paths can leave the output folder' hasnt "$T/homes-asked" '\.\.'
+
+echo 'Folders where anybody writes'
+L="$T/limited"; mkdir -p "$L/sub"; echo a > "$L/a"; echo b > "$L/sub/b"
+dd if=/dev/zero of="$L/exact" bs=1048576 count=1 2>/dev/null; { cat "$L/exact"; echo; } > "$L/large"
+build "_max=1; copy_limited '$L' 4; LIMITED_FILES=2; copy_limited '$L' 4; mkdir -p \"\$OUT_ROOT/[root]$L\"; copy_limited \"\$OUT_ROOT\" 9" "$T/limited-artifact-extract.sh"
+run limited
+check 'files up to the limit are copied' eq "$(find "$D/[root]$L" -type f | sed 's#.*/limited/##' | sort | tr '\n' ' ')" 'a exact sub/b '
+check 'a larger one is left, and said' eq "$(grep '"status":"skipped"' "$M" | grep -c '/large".*over the limit of 1 MB')" 2
+check 'so is the number of files' has "$M" '3 files: only the first 2 were copied'
+check 'the output does not copy itself' hasnt "$M" 'cp [^"]*limited/[^"]*limited/a"'
 
 echo 'Processes'
 # A /proc made of files. A real one says "(deleted)" of a file with no name left; here the name

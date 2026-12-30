@@ -14,7 +14,7 @@ or FreeBSD: those collections are for reading by hand or with other tools.
 
 > Status: **triage collector**. Locked files (registry hives + transaction logs, Amcache,
 > SRUM, NTUSER/UsrClass, browser history, timeline, WMI repository) and the NTFS metafiles
-> (`$MFT`, `$LogFile`) are acquired on Windows from a Volume Shadow Copy when elevated.
+> (`$MFT`, `$UsnJrnl:$J`, `$LogFile`...) are acquired on Windows from a Volume Shadow Copy when elevated.
 > On Linux, macOS and FreeBSD a bodyfile of the whole filesystem allows a timeline.
 > `$UsnJrnl:$J` and memory acquisition remain out of scope.
 
@@ -178,7 +178,7 @@ collected later:
 3. Not on Windows: the bodyfile, before copying changes any access time.
 4. Windows: one shadow copy per volume with user profiles, and every file from it. A hive and
    its logs, or a database and its journal, are from the same instant.
-5. `$MFT` and `$LogFile`, from that same shadow copy.
+5. `$MFT`, `$UsnJrnl:$J`, `$LogFile`, `$Boot` and `$SDS`, from that same shadow copy.
 
 Without a shadow copy, `reg save`, `wevtutil` and `esentutl` take over, for the same list of
 files. `reg save` writes a new hive without its deleted cells, which is why it is not used first.
@@ -327,14 +327,19 @@ shadow copy service state — before any collection is attempted.
   transaction logs, Amcache, SRUM, NTUSER/UsrClass, event logs) from every shadow copy
   already present on the volume, one `VSS<N>/` folder per snapshot. This is what recovers
   artifacts an attacker altered or deleted; it can add a lot of data, so it is opt-in.
-- `$MFT` and `$LogFile` — extracted by reading the volume raw and following the metafile's
+- `$MFT`, `$UsnJrnl:$J`, `$LogFile`, `$Boot` and `$Secure:$SDS` — extracted by reading the volume raw and following the metafile's
   own data runs, **elevated only**. The read is taken from the same shadow copy as the
   locked files above, so the metafiles are consistent with the rest of the collection and
   nothing shifts underneath a multi-gigabyte read. Taken from every local NTFS volume,
   except the one the collection is being written to. Heavily fragmented ones are followed
   through `$ATTRIBUTE_LIST`.
 - Volumes locked by BitLocker or not in NTFS are recorded as skipped.
-- `$UsnJrnl:$J` — **deferred** (sparse-file handling).
+- `$UsnJrnl:$J` is saved as `$Extend/$J`, without the part that Windows already freed: those
+  gigabytes of zeros are not on the disk either. A volume with no journal is noted as such.
+- On Linux, `/tmp`, `/var/tmp` and `/dev/shm` are copied, up to 20 MB per file and 5,000 files
+  each. What is left out is in the manifest. **There may be malware in them.**
+- `process_details.csv` checks signatures for 30 seconds at most, starting outside the Windows
+  folder. The hash and the rest are there for every program.
 - The `$I` index entries in `$Recycle.Bin` are collected (original path, size, delete
   time); the `$R` payloads — the deleted content itself — are not.
 - Memory acquisition — **stubbed**; no reliable native-only path, documented as such.

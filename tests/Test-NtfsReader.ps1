@@ -33,7 +33,7 @@ function Assert-Throws {
 $collector = Join-Path (Split-Path -Parent $PSScriptRoot) 'artifact-extract.ps1'
 if (-not (Test-Path -LiteralPath $collector)) { throw "collector not found at $collector" }
 $wanted = 'Read-RawBytes', 'Open-NtfsVolume', 'Invoke-NtfsFixup', 'Get-NtfsDataRuns', 'Export-NtfsMetafile',
-    'Read-MftRecord', 'Read-NtfsRuns', 'Get-NtfsAttributeList', 'Get-NtfsStream'
+    'Read-MftRecord', 'Read-NtfsRuns', 'Get-NtfsAttributeList', 'Get-NtfsStream', 'Find-NtfsIndexEntry', 'Get-NtfsChildRecord'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($collector, [ref]$null, [ref]$null)
 $defs = $ast.FindAll({
         param($n)
@@ -219,6 +219,70 @@ try {
         $vol4 = Open-NtfsVolume -Path $imgPath
         try { Export-NtfsMetafile -Vol $vol4 -RecordNumber 0 -StreamName '' -Target $outPath } finally { $vol4.Stream.Dispose() }
         Assert-Equal ([BitConverter]::ToString($want)) ([BitConverter]::ToString([System.IO.File]::ReadAllBytes($outPath))) 'every piece is found, through a record that is in a later one'
+    }
+
+    # The change journal: found by name in the index of $Extend (record 11), which is in the
+    # record itself or in a block apart, and saved without the part Windows already freed.
+    # Clusters of 512 bytes, the $MFT at cluster 4, blocks of the index of 1024 bytes.
+    function New-IndexEntry([long]$Record, [string]$Name) {
+        $len = [int][math]::Ceiling((0x52 + 2 * $Name.Length) / 8) * 8
+        $b = New-Object byte[] $len
+        [BitConverter]::GetBytes([long]($Record -bor (7L -shl 48))).CopyTo($b, 0)
+        [BitConverter]::GetBytes([uint16]$len).CopyTo($b, 8); [BitConverter]::GetBytes([uint16](0x42 + 2 * $Name.Length)).CopyTo($b, 10)
+        $b[0x50] = $Name.Length; [System.Text.Encoding]::Unicode.GetBytes($Name).CopyTo($b, 0x52)
+        return , $b
+    }
+    function New-IndexNode([byte[]]$Entries) {
+        $b = New-Object byte[] (0x10 + $Entries.Length + 0x10)
+        [BitConverter]::GetBytes([uint32]0x10).CopyTo($b, 0); [BitConverter]::GetBytes([uint32]$b.Length).CopyTo($b, 4)
+        $Entries.CopyTo($b, 0x10); $b[0x10 + $Entries.Length + 8] = 0x10; $b[0x10 + $Entries.Length + 12] = 2
+        return , $b
+    }
+    function New-NamedAttribute([int]$Type, [string]$Name, [byte[]]$Value, [long]$Size = -1) {
+        # Resident, or with -Size a run list.
+        $n = [System.Text.Encoding]::Unicode.GetBytes($Name); $start = if ($Size -ge 0) { 0x40 } else { 0x18 }
+        $at = $start + [int][math]::Ceiling($n.Length / 8) * 8
+        $b = New-Object byte[] ([int][math]::Ceiling(($at + $Value.Length) / 8) * 8)
+        [BitConverter]::GetBytes([uint32]$Type).CopyTo($b, 0); [BitConverter]::GetBytes([uint32]$b.Length).CopyTo($b, 4)
+        $b[9] = $Name.Length; [BitConverter]::GetBytes([uint16]$start).CopyTo($b, 10); $n.CopyTo($b, $start); $Value.CopyTo($b, $at)
+        if ($Size -ge 0) { $b[8] = 1; [BitConverter]::GetBytes([uint16]$at).CopyTo($b, 0x20); [BitConverter]::GetBytes($Size).CopyTo($b, 0x30) }
+        else { [BitConverter]::GetBytes([uint32]$Value.Length).CopyTo($b, 0x10); [BitConverter]::GetBytes([uint16]$at).CopyTo($b, 0x14) }
+        return , $b
+    }
+    foreach ($small in $true, $false) {
+        Write-Host "`n`$UsnJrnl (index $(if ($small) { 'in the record' } else { 'in blocks' }))" -ForegroundColor Cyan
+        $frag = New-Object byte[] (64 * 512)
+        [System.Text.Encoding]::ASCII.GetBytes('NTFS    ').CopyTo($frag, 3)
+        [BitConverter]::GetBytes([uint16]512).CopyTo($frag, 0x0B); $frag[0x0D] = 1
+        [BitConverter]::GetBytes([long]4).CopyTo($frag, 0x30); $frag[0x40] = 0xF6
+        $entries = [byte[]]((New-IndexEntry 24 '$ObjId') + (New-IndexEntry 13 '$UsnJrnl'))
+        $rootValue = New-Object byte[] 0x10; [BitConverter]::GetBytes([uint32]1024).CopyTo($rootValue, 8)
+        if ($small) { $attributes = New-NamedAttribute 0x90 '$I30' ([byte[]]($rootValue + (New-IndexNode $entries))) }
+        else {
+            # The first block is not in use; the second has the entries, and a check value to undo.
+            $attributes = [byte[]]((New-NamedAttribute 0x90 '$I30' ([byte[]]($rootValue + (New-IndexNode @())))) + (New-NamedAttribute 0xA0 '$I30' ([byte[]]@(0x11, 4, 40, 0)) 2048))
+            $block = 42 * 512
+            [System.Text.Encoding]::ASCII.GetBytes('INDX').CopyTo($frag, $block); $frag[$block + 4] = 0x28; $frag[$block + 6] = 3
+            $node = New-IndexNode $entries; $node[0] = 0x20; [BitConverter]::GetBytes([uint32]($node.Length + 0x10)).CopyTo($node, 4)
+            [Array]::Copy($node, 0, $frag, $block + 0x18, 0x10); [Array]::Copy($node, 0x10, $frag, $block + 0x38, $node.Length - 0x10)
+            $frag[$block + 0x28] = 9; $frag[$block + 510] = 9; $frag[$block + 1022] = 9
+        }
+        Set-Record ((4 + 22) * 512) $attributes
+        # 1000 clusters freed, two with data, one empty in between, one with data.
+        Set-Record ((4 + 26) * 512) (New-NamedAttribute 0x80 '$J' ([byte[]]@(0x02, 0xE8, 0x03, 0x11, 2, 50, 0x01, 1, 0x11, 1, 5, 0)) (1004 * 512 - 12))
+        foreach ($c in 50, 51, 55) { for ($i = 0; $i -lt 512; $i++) { $frag[$c * 512 + $i] = $c } }
+        [System.IO.File]::WriteAllBytes($imgPath, $frag)
+        $vol6 = Open-NtfsVolume -Path $imgPath
+        try {
+            $n = Get-NtfsChildRecord -Vol $vol6 -Folder 11 -Name '$UsnJrnl'
+            Assert-Equal 13 $n 'its record is found by name'
+            Assert-Equal $true ($null -eq (Get-NtfsChildRecord -Vol $vol6 -Folder 11 -Name '$Other')) 'and a name that is not there is not'
+            Export-NtfsMetafile -Vol $vol6 -RecordNumber 13 -StreamName '$J' -Target $outPath -SkipHole
+        }
+        finally { $vol6.Stream.Dispose() }
+        $want = New-Object byte[] (4 * 512 - 12)
+        [Array]::Copy($frag, 50 * 512, $want, 0, 1024); [Array]::Copy($frag, 55 * 512, $want, 3 * 512, 500)
+        Assert-Equal ([BitConverter]::ToString($want)) ([BitConverter]::ToString([System.IO.File]::ReadAllBytes($outPath))) 'saved without the freed beginning, and with the hole in the middle'
     }
 
     # The $MFT on a real volume runs to several GB, and a bound that is not 64-bit throws

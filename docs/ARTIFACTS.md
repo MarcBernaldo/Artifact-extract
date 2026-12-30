@@ -11,7 +11,7 @@ nobody reads it yet.
 
 ## Windows
 
-45 artifacts, 23 without a parser.
+57 artifacts, 30 without a parser.
 
 | Artifact | Question | Paths | Profile | Admin | History | ATT&CK | Parser |
 |---|---|---|---|---|---|---|---|
@@ -19,6 +19,7 @@ nobody reads it yet.
 | `win_user_hives` | What did each user run, open and connect to? | `%user%\NTUSER.DAT`<br>`%user%\AppData\Local\Microsoft\Windows\UsrClass.dat` | quick | yes | yes | T1547.001, T1204 | art_reg_userassist, art_reg_user_activity, art_reg_run_mru, art_reg_rdp_outbound, art_reg_explorer_input |
 | `win_amcache` | Which programs have been on this host, and with what hash? | `%systemroot%\AppCompat\Programs\Amcache.hve` | quick | yes | yes | T1204 | art_amcache |
 | `win_regback` | What did the registry look like before? | `%system32%\config\RegBack\` | quick |  |  | T1112 |  |
+| `win_service_hives` | What did the accounts of services run and open? A program that broke in through one leaves its traces here. | `%services%\NTUSER.DAT` | quick | yes | yes | T1078.003, T1543.003 |  |
 | `win_event_logs` | Who logged on, what was installed and what was alerted on? Every channel, not a selection. | `%system32%\winevt\Logs\`<br>only `*.evtx` | quick |  | yes | T1078, T1070.001 | art_evtx_security, art_evtx_system, art_evtx_application, art_evtx_powershell, art_evtx_powershell_scripts, art_evtx_sysmon, art_evtx_tasks, art_evtx_wmi, art_evtx_defender, art_evtx_bits, art_evtx_rdp_in, art_evtx_rdp_out, art_evtx_rdp_auth, art_evtx_rdp_sessions |
 | `win_defender_log` | What did Microsoft Defender scan, block or have excluded? | `%programdata%\Microsoft\Windows Defender\Support\`<br>only `MPLog-*` | quick |  |  | T1562.001 |  |
 | `win_defender_detections` | What did Microsoft Defender detect, and where? | `%programdata%\Microsoft\Windows Defender\Scans\History\Service\` | quick |  |  | T1562.001 |  |
@@ -29,25 +30,36 @@ nobody reads it yet.
 | `win_pca` | Which programs were started from Explorer? (Windows 11) | `%systemroot%\AppCompat\pca\PcaAppLaunchDic.txt`<br>`%systemroot%\AppCompat\pca\PcaGeneralDb0.txt`<br>`%systemroot%\AppCompat\pca\PcaGeneralDb1.txt` | quick |  |  | T1204 | art_pca, art_pca_general |
 | `win_recentfilecache` | Which programs ran recently? (Windows 7) | `%systemroot%\AppCompat\Programs\RecentFileCache.bcf` | quick |  |  | T1204 | art_recentfilecache |
 | `win_powershell_history` | What did each user type in PowerShell? | `%user%\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt` | quick |  |  | T1059.001 | art_consolehost |
-| `win_error_reports` | Which programs crashed, and from which path? Outlives the program itself. | `%programdata%\Microsoft\Windows\WER\ReportArchive\`<br>`%programdata%\Microsoft\Windows\WER\ReportQueue\` | full, ransomware |  |  | T1204 | art_wer |
+| `win_error_reports` | Which programs crashed, and from which path? Outlives the program itself. | `%programdata%\Microsoft\Windows\WER\ReportArchive\`<br>`%programdata%\Microsoft\Windows\WER\ReportQueue\`<br>`%user%\AppData\Local\Microsoft\Windows\WER\` | quick |  |  | T1204 | art_wer |
+| `win_powershell_other` | What was typed in other PowerShell consoles, by service accounts, or left unsaved in its editor? | `%user%\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\`<br>`%services%\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\`<br>`%user%\AppData\Local\Microsoft_Corporation\`<br>only `*_history.txt`, `*.ps1` | quick |  |  | T1059.001 |  |
 | `win_scheduled_tasks` | Which tasks are scheduled, and what do they run? | `%system32%\Tasks\`<br>`%systemroot%\SysWOW64\Tasks\` | quick |  |  | T1053.005 | art_tasks |
 | `win_at_jobs` | Are there tasks in the old format, which current tools do not list? | `%systemroot%\Tasks\`<br>only `*.job` | quick |  |  | T1053.002 |  |
 | `win_startup_folders` | What starts when a user logs on? | `%programdata%\Microsoft\Windows\Start Menu\Programs\Startup\`<br>`%user%\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\` | quick |  |  | T1547.001 | art_lnk |
-| `win_wmi_repository` | Is anything persisting through WMI event subscriptions? | `%system32%\wbem\Repository\` | full, ransomware | yes |  | T1546.003 | art_wmi_persistence, art_wmi_ccm_rua |
+| `win_wmi_repository` | Is anything persisting through WMI event subscriptions? | `%system32%\wbem\Repository\` | quick | yes |  | T1546.003 | art_wmi_persistence, art_wmi_ccm_rua |
+| `win_powershell_profiles` | Does something run whenever PowerShell starts? | `%system32%\WindowsPowerShell\v1.0\profile.ps1`<br>`%system32%\WindowsPowerShell\v1.0\Microsoft.PowerShell_profile.ps1`<br>`%user%\Documents\WindowsPowerShell\profile.ps1`<br>`%user%\Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1`<br>`%user%\Documents\PowerShell\profile.ps1`<br>`%user%\Documents\PowerShell\Microsoft.PowerShell_profile.ps1` | quick |  |  | T1546.013 |  |
+| `win_powershell_jobs` | Which jobs did PowerShell schedule, and what did they return? | `%user%\AppData\Local\Microsoft\Windows\PowerShell\ScheduledJobs\`<br>`%services%\AppData\Local\Microsoft\Windows\PowerShell\ScheduledJobs\` | quick |  |  | T1053.005 |  |
+| `win_at_log` | When did the tasks in the old format run? | `%systemroot%\SchedLgU.txt`<br>`%systemroot%\Tasks\SchedLgU.txt` | quick |  |  | T1053.005 |  |
+| `win_group_policy` | Which policies and scripts of start, stop and logon does this host apply? | `%system32%\GroupPolicy\`<br>`%system32%\GroupPolicyUsers\` | quick |  |  | T1484.001, T1037.001 | art_group_policy |
+| `win_sysvol` | Which policies, tasks and scripts does this domain controller give to the whole domain? | `%systemroot%\SYSVOL\domain\`<br>only `*.xml`, `*.ini`, `*.inf`, `*.pol`, `*.bat`, `*.cmd`, `*.ps1`, `*.vbs`, `*.js` | full, dc |  |  | T1484.001, T1552.006 | art_sysvol, art_group_policy |
 | `win_recent_files` | Which files and folders did each user open? | `%user%\AppData\Roaming\Microsoft\Windows\Recent\` | quick |  |  | T1005 | art_lnk, art_jumplist |
 | `win_chromium_history` | Which sites did each user visit, and what did they download? Every browser profile, not just the default. | `%user%\AppData\Local\Google\Chrome\User Data\`<br>`%user%\AppData\Local\Microsoft\Edge\User Data\`<br>only `History`, `History-journal`, `History-wal`, `History-shm` | quick | yes |  | T1189, T1566.002 | art_browser |
 | `win_firefox_history` | The same, in Firefox. | `%user%\AppData\Roaming\Mozilla\Firefox\Profiles\`<br>only `places.sqlite`, `places.sqlite-wal`, `places.sqlite-shm` | quick | yes |  | T1189, T1566.002 | art_browser |
 | `win_webcache` | What was requested through the components of Internet Explorer and Windows itself? | `%user%\AppData\Local\Microsoft\Windows\WebCache\` | quick | yes |  | T1071.001 |  |
 | `win_activity_timeline` | Which applications and documents did each user have open, and when? | `%user%\AppData\Local\ConnectedDevicesPlatform\`<br>only `ActivitiesCache.db`, `ActivitiesCache.db-wal`, `ActivitiesCache.db-shm` | quick | yes |  | T1204 | art_win_timeline |
 | `win_recycle_bin` | What was deleted, from where and when? The deleted content itself ($R) is not taken. | `%volume%\$Recycle.Bin\`<br>only `$I*` | quick |  |  | T1070.004 | art_recyclebin |
-| `win_search_index` | Which files existed that no longer do? | `%programdata%\Microsoft\Search\Data\Applications\Windows\`<br>only `Windows.edb`, `Windows*.db`, `Windows*.db-wal`, `Windows*.db-shm`, `*.jtx`, `edb*.log`, `*.jrs`, `edb.chk` | full | yes |  | T1070.004 | art_search_index |
+| `win_search_index` | Which files existed that no longer do? | `%programdata%\Microsoft\Search\Data\Applications\Windows\`<br>only `Windows.edb`, `Windows*.db`, `Windows*.db-wal`, `Windows*.db-shm`, `*.jtx`, `edb*.log`, `*.jrs`, `edb.chk` | full, ransomware | yes |  | T1070.004 | art_search_index |
+| `win_shortcuts` | Which documents were opened from Office, and what do the shortcuts on the desktop start? | `%user%\AppData\Roaming\Microsoft\Office\Recent\`<br>`%user%\AppData\Roaming\Microsoft\Internet Explorer\Quick Launch\`<br>`%user%\Desktop\`<br>only `*.lnk`, `*.url`, `index.dat` | quick |  |  | T1204.002, T1547.009 | art_lnk |
+| `win_notepad` | What is in the tabs of Notepad, saved or not? (Windows 11) | `%user%\AppData\Local\Packages\Microsoft.WindowsNotepad_8wekyb3d8bbwe\LocalState\`<br>only `*.bin` | quick |  |  | T1074.001 |  |
+| `win_other_chromium_history` | The same as in Chrome, in the other browsers made from it. | `%user%\AppData\Local\BraveSoftware\Brave-Browser\User Data\`<br>`%user%\AppData\Local\Vivaldi\User Data\`<br>`%user%\AppData\Local\Chromium\User Data\`<br>`%user%\AppData\Roaming\Opera Software\`<br>only `History`, `History-journal`, `History-wal`, `History-shm` | quick | yes |  | T1204.001, T1105 | art_browser |
 | `win_bits` | What was downloaded in the background? | `%programdata%\Microsoft\Network\Downloader\` | quick | yes |  | T1197 | art_bits_jobs |
 | `win_hosts` | Has name resolution been altered? | `%system32%\drivers\etc\hosts` | quick |  |  | T1565.001 |  |
 | `win_rdp_cache` | What was on the screen of the hosts reached from here by RDP? | `%user%\AppData\Local\Microsoft\Terminal Server Client\Cache\` | quick |  |  | T1021.001 |  |
 | `win_setupapi` | Which devices were connected for the first time, and when? | `%systemroot%\INF\`<br>only `setupapi*.log` | quick |  |  | T1091, T1052.001 |  |
-| `win_user_access_logging` | Which users and addresses used each role of this server? | `%system32%\LogFiles\Sum\` | full, ransomware, dc |  |  | T1021 | art_sum |
+| `win_user_access_logging` | Which users and addresses used each role of this server? | `%system32%\LogFiles\Sum\` | quick |  |  | T1021 | art_sum |
 | `win_mft` | Which files exist or existed, with which times? | `%volume%\$MFT` | quick | yes |  | T1070.006 | art_mft |
 | `win_logfile` | What were the last changes to the file system? | `%volume%\$LogFile` | quick | yes |  | T1070.004 |  |
+| `win_usn_journal` | Which files were created, renamed or deleted in the last days, one by one? | `%volume%\$Extend\$UsnJrnl:$J` | quick | yes |  | T1070.004, T1486 | art_usn |
+| `win_ntfs_other` | How is the volume laid out, and who could read each file? | `%volume%\$Boot`<br>`%volume%\$Secure:$SDS` | quick | yes |  | T1222.001 |  |
 | `win_anydesk` | Who connected with AnyDesk, from which address, and which files were moved? | `%programdata%\AnyDesk\`<br>`%user%\AppData\Roaming\AnyDesk\`<br>`%services%\AppData\Roaming\AnyDesk\`<br>only `*.trace*`, `*.conf`, `*.txt` | quick |  |  | T1219 |  |
 | `win_teamviewer` | The same, with TeamViewer. | `%programfiles%\TeamViewer\`<br>`%user%\AppData\Roaming\TeamViewer\`<br>`%user%\AppData\Local\TeamViewer\Database\`<br>only `Connections*.txt`, `TeamViewer*_Logfile*`, `*.tvc`, `tvchatfilecache.db*` | quick |  |  | T1219 |  |
 | `win_screenconnect` | The same, with ScreenConnect. Which server does its client obey, and is a server of it running here? | `%programdata%\ScreenConnect Client*\`<br>`%programfiles%\ScreenConnect Client*\`<br>`%programfiles%\ScreenConnect\App_Data\`<br>`%programfiles%\ScreenConnect\App_Extensions\`<br>only `*.config`, `Session.db*`, `User.xml`, `*.aspx`, `*.ashx` | quick |  |  | T1219 |  |
@@ -63,7 +75,7 @@ nobody reads it yet.
 
 ## Every Unix
 
-27 artifacts, 10 without a parser.
+28 artifacts, 11 without a parser.
 
 | Artifact | Question | Paths | Profile | Admin | ATT&CK | Parser |
 |---|---|---|---|---|---|---|
@@ -88,6 +100,7 @@ nobody reads it yet.
 | `nix_shell_history` | What did each user type? | `%user%/.bash_history`<br>`%user%/.zsh_history`<br>`%user%/.sh_history`<br>`%user%/.ash_history`<br>`%user%/.local/share/fish/fish_history` | quick |  | T1059.004, T1070.003 | art_shell_history |
 | `nix_app_history` | What did each user do inside editors, interpreters and database clients? | `%user%/.python_history`<br>`%user%/.mysql_history`<br>`%user%/.psql_history`<br>`%user%/.viminfo`<br>`%user%/.lesshst`<br>`%user%/.sqlite_history`<br>`%user%/.rediscli_history`<br>`%user%/.node_repl_history`<br>`%user%/.dbshell`<br>`%user%/.wget-hsts` | quick |  | T1059 | art_app_history |
 | `nix_ssh_rc` | What runs when somebody logs in over SSH, before their shell? | `/etc/ssh/sshrc`<br>`%user%/.ssh/rc`<br>`%user%/.ssh/environment` | quick |  | T1546.004 | art_persistence |
+| `nix_shell_history_more` | The same, in other shells, and the copies that some keep of the previous one. | `%user%/.bash_history?*`<br>`%user%/.zsh_history?*`<br>`%user%/.zhistory`<br>`%user%/.histfile`<br>`%user%/.history`<br>`%user%/.mksh_history`<br>`%user%/.ksh_history`<br>`%user%/.local/share/powershell/PSReadLine/ConsoleHost_history.txt` | quick |  | T1059.004 |  |
 | `nix_anydesk` | Who connected with AnyDesk, from which address, and which files were moved? | `%user%/.anydesk/`<br>`/etc/anydesk/`<br>only `*.trace*`, `*.conf`, `*.txt` | quick |  | T1219 |  |
 | `nix_agents` | Is there a MeshAgent or ScreenConnect here, and which server does it obey? | `/usr/local/mesh_services/`<br>`/usr/local/mesh/`<br>`/opt/meshagent/`<br>`/opt/screenconnect*/`<br>`/opt/connectwisecontrol*/`<br>only `*.msh`, `*.log`, `*.txt`, `*.config` | quick |  | T1219 |  |
 | `nix_vnc` | Was a VNC session opened, and when? | `%user%/.vnc/`<br>`%user%/.config/tigervnc/`<br>`%user%/.local/state/tigervnc/`<br>only `*.log`, `config`, `xstartup` | quick |  | T1021.005 |  |
@@ -97,7 +110,7 @@ nobody reads it yet.
 
 ## Linux only
 
-28 artifacts, 13 without a parser.
+35 artifacts, 20 without a parser.
 
 | Artifact | Question | Paths | Profile | Admin | ATT&CK | Parser |
 |---|---|---|---|---|---|---|
@@ -106,8 +119,11 @@ nobody reads it yet.
 | `lin_password_backups` | Which accounts had a password before the last change? | `/etc/shadow-`<br>`/etc/gshadow-` | quick | yes | T1136.001 |  |
 | `lin_sessions` | Who is logged in now? | `/run/utmp` | quick |  | T1078 |  |
 | `lin_executable_hashes` | Is a known malicious program on the disk, or was one of the system replaced? SHA-256 of every executable up to 100 MB. | `/` | full |  | T1554, T1036.005 |  |
+| `lin_system_config` | Who may log on and how, and what is mounted, shared or trusted? | `/etc/fstab`<br>`/etc/exports`<br>`/etc/login.defs`<br>`/etc/security/`<br>`/etc/hosts.equiv`<br>`%user%/.rhosts`<br>`%user%/.shosts`<br>`/etc/selinux/config`<br>`/etc/netplan/`<br>`/etc/sysconfig/network-scripts/`<br>`/etc/systemd/network/`<br>`/etc/krb5.conf`<br>`/etc/sssd/sssd.conf` | quick |  | T1556, T1021.004 |  |
+| `lin_firewall_config` | Which firewall rules come back after a restart? | `/etc/iptables/`<br>`/etc/sysconfig/iptables`<br>`/etc/sysconfig/ip6tables`<br>`/etc/nftables.conf`<br>`/etc/nftables/`<br>`/etc/ufw/`<br>`/etc/firewalld/` | quick |  | T1562.004 |  |
 | `lin_journal` | The same, on hosts that only keep the systemd journal. | `/var/log/journal/`<br>`/run/log/journal/` | quick |  | T1078, T1070.002 | art_log_auth, art_log_syslog |
 | `lin_audit_config` | What does auditd watch, and has it been weakened? | `/etc/audit/` | quick | yes | T1562.012 | art_auditd_config |
+| `lin_login_databases` | Who logged on? Where recent distributions keep it, in place of wtmp and lastlog. | `/var/lib/wtmpdb/`<br>`/var/lib/lastlog/`<br>only `*.db`, `*.db-wal`, `*.db-shm`, `*.db-journal` | quick |  | T1078 |  |
 | `lin_systemd_units` | Which services and timers start on their own? | `/etc/systemd/system/`<br>`/lib/systemd/system/`<br>`/usr/lib/systemd/system/`<br>`/etc/systemd/user/`<br>only `*.service`, `*.timer` | quick |  | T1543.002, T1053.006 | art_persistence, art_tasks_linux |
 | `lin_preload` | Is a library forced into every process? Any entry in ld.so.preload is a strong sign of a rootkit. | `/etc/ld.so.preload`<br>`/etc/ld.so.conf.d/` | quick |  | T1574.006 | art_persistence |
 | `lin_pam_modules` | Are there authentication modules where only the distribution should put them? | `/lib/security/`<br>`/lib64/security/`<br>`/lib/x86_64-linux-gnu/security/`<br>`/lib/aarch64-linux-gnu/security/`<br>`/lib/i386-linux-gnu/security/`<br>`/lib/arm-linux-gnueabihf/security/` | quick |  | T1556.003 |  |
@@ -125,6 +141,10 @@ nobody reads it yet.
 | `lin_package_hooks` | Does something run on every update, and where do packages come from? | `/etc/apt/apt.conf`<br>`/etc/apt/apt.conf.d/`<br>`/etc/apt/sources.list`<br>`/etc/apt/sources.list.d/`<br>`/etc/dpkg/dpkg.cfg.d/`<br>`/etc/yum.conf`<br>`/etc/yum.repos.d/`<br>`/etc/yum/pluginconf.d/`<br>`/etc/dnf/dnf.conf`<br>`/etc/dnf/plugins/` | quick |  | T1546.016 | art_persistence |
 | `lin_network_hooks` | What runs when the network comes up? | `/etc/NetworkManager/dispatcher.d/`<br>`/etc/networkd-dispatcher/`<br>`/etc/network/interfaces`<br>`/etc/network/interfaces.d/`<br>`/etc/network/if-pre-up.d/`<br>`/etc/network/if-up.d/`<br>`/etc/network/if-down.d/`<br>`/etc/network/if-post-down.d/`<br>`/etc/dhcp/dhclient-enter-hooks.d/`<br>`/etc/dhcp/dhclient-exit-hooks.d/` | quick |  | T1546 | art_persistence |
 | `lin_polkit` | Who may do privileged things without sudo? | `/etc/polkit-1/rules.d/`<br>`/etc/polkit-1/localauthority/` | quick | yes | T1548 |  |
+| `lin_staging` | What was left where anybody can write? Tools, scripts and stolen data usually pass through here. | `/tmp/`<br>`/var/tmp/`<br>`/dev/shm/`<br>files up to 20 MB | quick |  | T1074.001, T1059.004 |  |
+| `lin_trash` | What did each user delete, and when? | `%user%/.local/share/Trash/info/`<br>only `*.trashinfo` | quick |  | T1070.004 |  |
+| `lin_recent_files` | Which files did each user open on the desktop? | `%user%/.local/share/recently-used.xbel` | quick |  | T1083 |  |
+| `lin_browser_history` | Which sites did each user visit, and what did they download? | `%user%/.mozilla/firefox/`<br>`%user%/snap/firefox/common/.mozilla/firefox/`<br>`%user%/.config/google-chrome/`<br>`%user%/.config/chromium/`<br>`%user%/snap/chromium/common/chromium/`<br>only `places.sqlite`, `places.sqlite-wal`, `places.sqlite-shm`, `History`, `History-journal`, `History-wal`, `History-shm` | quick |  | T1204.001, T1105 |  |
 | `lin_teamviewer` | Who connected with TeamViewer? | `/opt/teamviewer/logfiles/`<br>`%user%/.local/share/teamviewer*/`<br>only `*.log`, `Connections*.txt`, `tvchatfilecache.db*` | quick |  | T1219 |  |
 | `lin_remote_desktops` | The same, with RustDesk and Splashtop. | `%user%/.local/share/logs/RustDesk/`<br>`%user%/.config/rustdesk/`<br>`/opt/splashtop*/log/`<br>`/opt/splashtop*/config/` | quick |  | T1219 |  |
 | `lin_vpn` | Which private networks does this host join? | `/etc/wireguard/`<br>`/etc/openvpn/`<br>`/etc/netbird/`<br>`/var/lib/zerotier-one/`<br>only `*.conf`, `*.ovpn`, `*.json` | quick | yes | T1572, T1133 |  |

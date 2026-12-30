@@ -1,0 +1,32 @@
+- id: lin_staging
+  question: What was left where anybody can write? Tools, scripts and stolen data usually pass through here.
+  paths: [/tmp/, /var/tmp/, /dev/shm/]
+  max_mb: 20
+  attack: [T1074.001, T1059.004]
+  parser: null
+
+- id: lin_trash
+  question: What did each user delete, and when?
+  paths: ['%user%/.local/share/Trash/info/']
+  filter: ['*.trashinfo']
+  attack: [T1070.004]
+  parser: null
+
+- id: lin_recent_files
+  question: Which files did each user open on the desktop?
+  paths: ['%user%/.local/share/recently-used.xbel']
+  attack: [T1083]
+  parser: null
+
+- id: lin_browser_history
+  question: Which sites did each user visit, and what did they download?
+  paths:
+    - '%user%/.mozilla/firefox/'
+    - '%user%/snap/firefox/common/.mozilla/firefox/'
+    - '%user%/.config/google-chrome/'
+    - '%user%/.config/chromium/'
+    - '%user%/snap/chromium/common/chromium/'
+  depth: 3
+  filter: ['places.sqlite', 'places.sqlite-wal', 'places.sqlite-shm', 'History', 'History-journal', 'History-wal', 'History-shm']
+  attack: [T1204.001, T1105]
+  parser: null

@@ -28,7 +28,7 @@ PROFILES = {"windows": ["quick", "full", "ransomware", "web", "dc"], "unix": ["q
 TOKENS = {"windows": ("%system32%", "%systemroot%", "%systemdrive%", "%programdata%", "%programfiles%", "%user%", "%services%",
                       "%volume%"),
           "unix": ("%user%", "/")}
-KEYS = {"id", "question", "kind", "profiles", "admin", "history", "paths", "filter", "depth", "exclude", "attack", "parser"}
+KEYS = {"id", "question", "kind", "profiles", "admin", "history", "paths", "filter", "depth", "exclude", "max_mb", "attack", "parser"}
 REQUIRED = {"id", "question", "paths", "attack", "parser"}
 
 
@@ -44,7 +44,7 @@ def load(system):
             seen.add(a.get("id"))
             wrong += [f"{where}: {p}" for p in problems]
             items.append({"kind": "files", "profiles": ["quick"], "admin": False, "history": False,
-                          "filter": [], "depth": 6, "exclude": "", **a})
+                          "filter": [], "depth": 6, "exclude": "", "max_mb": "", **a})
     return items, wrong
 
 
@@ -69,8 +69,10 @@ def validate(a, system):
             out.append(f"unknown profile {p}")
     if a.get("history") and system != "windows":
         out.append("only Windows has shadow copies")
-    if ("depth" in a or "exclude" in a) and system != "unix":
-        out.append("depth and exclude are only honoured outside Windows")
+    if {"depth", "exclude", "max_mb"} & set(a) and system != "unix":
+        out.append("depth, exclude and max_mb are only honoured outside Windows")
+    if "max_mb" in a and not (isinstance(a["max_mb"], int) and all(p.endswith("/") for p in a["paths"])):
+        out.append("max_mb is a whole number, and for folders only")
     if not a["paths"]:
         out.append("no paths")
     sep = "\\" if system == "windows" else "/"
@@ -113,14 +115,14 @@ def render_windows(items):
 
 
 def render_unix(catalogs):
-    # system|kind|admin|profiles|depth|filter|exclude|path
+    # system|kind|admin|profiles|depth|filter|exclude|max_mb|path
     lines = ["catalog() {", "    cat <<'EOF_CATALOG'"]
     for system, a in [(system, a) for system, items in catalogs.items() for a in items]:
         lines.append(f"# {a['id']}: {a['question']}")
         for p in a["paths"]:
             tree = p.endswith("/")
             lines.append("|".join([system, "tree" if tree else "file", "1" if a["admin"] else "0", ",".join(a["profiles"]),
-                                   str(a["depth"]) if tree else "", " ".join(a["filter"]), a["exclude"], p.rstrip("/")]))
+                                   str(a["depth"]) if tree else "", " ".join(a["filter"]), a["exclude"], str(a["max_mb"]), p.rstrip("/")]))
     return lines + ["EOF_CATALOG", "}"]
 
 
@@ -151,6 +153,8 @@ def table(catalogs):
                 what += "<br>only " + ", ".join(f"`{f}`" for f in a["filter"])
             if a["exclude"]:
                 what += f"<br>except `{a['exclude']}`"
+            if a["max_mb"]:
+                what += f"<br>files up to {a['max_mb']} MB"
             row = [f"`{a['id']}`", a["question"], what, ", ".join(a["profiles"]), "yes" if a["admin"] else ""]
             if system == "windows":
                 row.append("yes" if a["history"] else "")

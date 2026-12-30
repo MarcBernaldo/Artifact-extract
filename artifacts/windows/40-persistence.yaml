@@ -23,8 +23,47 @@
 
 - id: win_wmi_repository
   question: Is anything persisting through WMI event subscriptions?
-  profiles: [full, ransomware]
   admin: true
   paths: ['%system32%\wbem\Repository\']
   attack: [T1546.003]
   parser: [art_wmi_persistence, art_wmi_ccm_rua]
+
+- id: win_powershell_profiles
+  question: Does something run whenever PowerShell starts?
+  paths:
+    - '%system32%\WindowsPowerShell\v1.0\profile.ps1'
+    - '%system32%\WindowsPowerShell\v1.0\Microsoft.PowerShell_profile.ps1'
+    - '%user%\Documents\WindowsPowerShell\profile.ps1'
+    - '%user%\Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1'
+    - '%user%\Documents\PowerShell\profile.ps1'
+    - '%user%\Documents\PowerShell\Microsoft.PowerShell_profile.ps1'
+  attack: [T1546.013]
+  parser: null
+
+- id: win_powershell_jobs
+  question: Which jobs did PowerShell schedule, and what did they return?
+  paths:
+    - '%user%\AppData\Local\Microsoft\Windows\PowerShell\ScheduledJobs\'
+    - '%services%\AppData\Local\Microsoft\Windows\PowerShell\ScheduledJobs\'
+  attack: [T1053.005]
+  parser: null
+
+- id: win_at_log
+  question: When did the tasks in the old format run?
+  paths: ['%systemroot%\SchedLgU.txt', '%systemroot%\Tasks\SchedLgU.txt']
+  attack: [T1053.005]
+  parser: null
+
+- id: win_group_policy
+  question: Which policies and scripts of start, stop and logon does this host apply?
+  paths: ['%system32%\GroupPolicy\', '%system32%\GroupPolicyUsers\']
+  attack: [T1484.001, T1037.001]
+  parser: [art_group_policy]
+
+- id: win_sysvol
+  question: Which policies, tasks and scripts does this domain controller give to the whole domain?
+  profiles: [full, dc]
+  paths: ['%systemroot%\SYSVOL\domain\']
+  filter: ['*.xml', '*.ini', '*.inf', '*.pol', '*.bat', '*.cmd', '*.ps1', '*.vbs', '*.js']
+  attack: [T1484.001, T1552.006]
+  parser: [art_sysvol, art_group_policy]

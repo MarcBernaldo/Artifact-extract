@@ -12,3 +12,10 @@
   depth: 2
   attack: [T1562.012]
   parser: [art_auditd_config]
+
+- id: lin_login_databases
+  question: Who logged on? Where recent distributions keep it, in place of wtmp and lastlog.
+  paths: [/var/lib/wtmpdb/, /var/lib/lastlog/]
+  filter: ['*.db', '*.db-wal', '*.db-shm', '*.db-journal']
+  attack: [T1078]
+  parser: null

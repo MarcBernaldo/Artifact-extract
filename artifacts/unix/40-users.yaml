@@ -37,3 +37,9 @@
   paths: [/etc/ssh/sshrc, '%user%/.ssh/rc', '%user%/.ssh/environment']
   attack: [T1546.004]
   parser: [art_persistence]
+
+- id: nix_shell_history_more
+  question: The same, in other shells, and the copies that some keep of the previous one.
+  paths: ['%user%/.bash_history?*', '%user%/.zsh_history?*', '%user%/.zhistory', '%user%/.histfile', '%user%/.history', '%user%/.mksh_history', '%user%/.ksh_history', '%user%/.local/share/powershell/PSReadLine/ConsoleHost_history.txt']
+  attack: [T1059.004]
+  parser: null

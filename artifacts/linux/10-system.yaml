@@ -31,3 +31,15 @@
   paths: [/]
   attack: [T1554, T1036.005]
   parser: null
+
+- id: lin_system_config
+  question: Who may log on and how, and what is mounted, shared or trusted?
+  paths: [/etc/fstab, /etc/exports, /etc/login.defs, /etc/security/, /etc/hosts.equiv, '%user%/.rhosts', '%user%/.shosts', /etc/selinux/config, /etc/netplan/, /etc/sysconfig/network-scripts/, /etc/systemd/network/, /etc/krb5.conf, /etc/sssd/sssd.conf]
+  attack: [T1556, T1021.004]
+  parser: null
+
+- id: lin_firewall_config
+  question: Which firewall rules come back after a restart?
+  paths: [/etc/iptables/, /etc/sysconfig/iptables, /etc/sysconfig/ip6tables, /etc/nftables.conf, /etc/nftables/, /etc/ufw/, /etc/firewalld/]
+  attack: [T1562.004]
+  parser: null

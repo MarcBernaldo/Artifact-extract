@@ -46,9 +46,38 @@
 
 - id: win_search_index
   question: Which files existed that no longer do?
-  profiles: [full]
+  profiles: [full, ransomware]
   admin: true
   paths: ['%programdata%\Microsoft\Search\Data\Applications\Windows\']
   filter: [Windows.edb, 'Windows*.db', 'Windows*.db-wal', 'Windows*.db-shm', '*.jtx', 'edb*.log', '*.jrs', edb.chk]
   attack: [T1070.004]
   parser: [art_search_index]
+
+- id: win_shortcuts
+  question: Which documents were opened from Office, and what do the shortcuts on the desktop start?
+  paths:
+    - '%user%\AppData\Roaming\Microsoft\Office\Recent\'
+    - '%user%\AppData\Roaming\Microsoft\Internet Explorer\Quick Launch\'
+    - '%user%\Desktop\'
+  filter: ['*.lnk', '*.url', index.dat]
+  attack: [T1204.002, T1547.009]
+  parser: [art_lnk]
+
+- id: win_notepad
+  question: What is in the tabs of Notepad, saved or not? (Windows 11)
+  paths: ['%user%\AppData\Local\Packages\Microsoft.WindowsNotepad_8wekyb3d8bbwe\LocalState\']
+  filter: ['*.bin']
+  attack: [T1074.001]
+  parser: null
+
+- id: win_other_chromium_history
+  question: The same as in Chrome, in the other browsers made from it.
+  admin: true
+  paths:
+    - '%user%\AppData\Local\BraveSoftware\Brave-Browser\User Data\'
+    - '%user%\AppData\Local\Vivaldi\User Data\'
+    - '%user%\AppData\Local\Chromium\User Data\'
+    - '%user%\AppData\Roaming\Opera Software\'
+  filter: [History, History-journal, History-wal, History-shm]
+  attack: [T1204.001, T1105]
+  parser: [art_browser]

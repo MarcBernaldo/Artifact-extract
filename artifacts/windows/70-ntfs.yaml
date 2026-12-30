@@ -13,3 +13,19 @@
   paths: ['%volume%\$LogFile']
   attack: [T1070.004]
   parser: null
+
+- id: win_usn_journal
+  question: Which files were created, renamed or deleted in the last days, one by one?
+  kind: builtin
+  admin: true
+  paths: ['%volume%\$Extend\$UsnJrnl:$J']
+  attack: [T1070.004, T1486]
+  parser: [art_usn]
+
+- id: win_ntfs_other
+  question: How is the volume laid out, and who could read each file?
+  kind: builtin
+  admin: true
+  paths: ['%volume%\$Boot', '%volume%\$Secure:$SDS']
+  attack: [T1222.001]
+  parser: null

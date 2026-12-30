@@ -36,9 +36,19 @@
 
 - id: win_error_reports
   question: Which programs crashed, and from which path? Outlives the program itself.
-  profiles: [full, ransomware]
   paths:
     - '%programdata%\Microsoft\Windows\WER\ReportArchive\'
     - '%programdata%\Microsoft\Windows\WER\ReportQueue\'
+    - '%user%\AppData\Local\Microsoft\Windows\WER\'
   attack: [T1204]
   parser: [art_wer]
+
+- id: win_powershell_other
+  question: What was typed in other PowerShell consoles, by service accounts, or left unsaved in its editor?
+  paths:
+    - '%user%\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\'
+    - '%services%\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\'
+    - '%user%\AppData\Local\Microsoft_Corporation\'
+  filter: ['*_history.txt', '*.ps1']
+  attack: [T1059.001]
+  parser: null

@@ -7,7 +7,7 @@
 # POSIX sh (no bashisms) so it runs on busybox/dash appliances too.
 # Run as root for full coverage; degrades gracefully otherwise.
 
-COLLECTOR_VERSION='0.7.2'
+COLLECTOR_VERSION='0.7.3'
 
 # --- Hostile environment ------------------------------------------------------------
 # The collection holds /etc/shadow: nothing written here may be readable by anyone else.
@@ -509,6 +509,29 @@ copy_tree() {
     copy_list "$LIST"
 }
 
+# copy_limited <dir> <depth> [find tests...] : the same for a folder where anybody leaves
+# anything, such as /tmp. Files over $_max MB, and those past the first LIMITED_FILES, stay
+# behind with a line in the manifest. The output may be in there: it does not copy itself.
+LIMITED_FILES=5000
+copy_limited() {
+    reachable "$1" && [ -d "$1" ] || return 0
+    _cl_dir="$1"; _cl_depth="$2"; shift 2
+    set -- "$@" ! -path "$OUT_ROOT/*" ! -path "$WORK/*"
+    list_tree "$_cl_dir" "$_cl_depth" "$@" -size +"$((_max * 2048))"
+    while IFS= read -r f; do
+        manifest file_copy "cp $f" - disk - 0 '' 0 skipped "over the limit of $_max MB for this folder"
+    done < "$LIST"
+    list_tree "$_cl_dir" "$_cl_depth" "$@" ! -size +"$((_max * 2048))"
+    _cl_n=$(wc -l < "$LIST" | tr -d ' ')
+    if [ "$_cl_n" -gt "$LIMITED_FILES" ]; then
+        INCOMPLETE=1
+        manifest tree_limit "find $_cl_dir" - disk - 0 '' 0 degraded "$_cl_n files: only the first $LIMITED_FILES were copied"
+        log "  $_cl_dir has $_cl_n files: only the first $LIMITED_FILES are copied" WARN
+        head -n "$LIMITED_FILES" "$LIST" > "$LIST.cut" && mv "$LIST.cut" "$LIST"
+    fi
+    copy_list "$LIST"
+}
+
 # The raw systemd journal. On hosts with no syslog daemon it is the only record of who
 # logged on, so it is always collected: whole with --profile full, otherwise the newest
 # files up to a limit, with every file left out named in the manifest.
@@ -597,394 +620,444 @@ write_bodyfile() {
 catalog() {
     cat <<'EOF_CATALOG'
 # nix_accounts: Which accounts and groups are there?
-unix|file|0|quick||||/etc/passwd
-unix|file|0|quick||||/etc/group
+unix|file|0|quick|||||/etc/passwd
+unix|file|0|quick|||||/etc/group
 # nix_name_resolution: Has name resolution been altered?
-unix|file|0|quick||||/etc/hosts
-unix|file|0|quick||||/etc/resolv.conf
+unix|file|0|quick|||||/etc/hosts
+unix|file|0|quick|||||/etc/resolv.conf
 # nix_sudoers: Who can become root?
-unix|file|0|quick||||/etc/sudoers
-unix|tree|0|quick|1|||/etc/sudoers.d
+unix|file|0|quick|||||/etc/sudoers
+unix|tree|0|quick|1||||/etc/sudoers.d
 # nix_ssh_config: How does the SSH server let people in?
-unix|file|0|quick||||/etc/ssh/sshd_config
-unix|file|0|quick||||/etc/ssh/ssh_config
-unix|tree|0|quick|1|||/etc/ssh/sshd_config.d
-unix|tree|0|quick|1|||/etc/ssh/ssh_config.d
+unix|file|0|quick|||||/etc/ssh/sshd_config
+unix|file|0|quick|||||/etc/ssh/ssh_config
+unix|tree|0|quick|1||||/etc/ssh/sshd_config.d
+unix|tree|0|quick|1||||/etc/ssh/ssh_config.d
 # nix_accounts_backup: Which accounts were there before the last change? An account added or removed shows up as a difference.
-unix|file|0|quick||||/etc/passwd-
-unix|file|0|quick||||/etc/group-
+unix|file|0|quick|||||/etc/passwd-
+unix|file|0|quick|||||/etc/group-
 # nix_network_access: Who may connect, and where are names looked up?
-unix|file|0|quick||||/etc/hosts.allow
-unix|file|0|quick||||/etc/hosts.deny
-unix|file|0|quick||||/etc/nsswitch.conf
+unix|file|0|quick|||||/etc/hosts.allow
+unix|file|0|quick|||||/etc/hosts.deny
+unix|file|0|quick|||||/etc/nsswitch.conf
 # nix_logs: Who logged on, what ran and what failed? Everything under /var/log, rotated files included.
-unix|tree|0|quick|8||/var/log/journal/*|/var/log
+unix|tree|0|quick|8||/var/log/journal/*||/var/log
 # nix_log_config: What is logged, where is it sent, and has it been turned off?
-unix|file|0|quick||||/etc/syslog.conf
-unix|tree|0|quick|1|||/etc/syslog.d
-unix|file|0|quick||||/etc/rsyslog.conf
-unix|tree|0|quick|1|||/etc/rsyslog.d
-unix|file|0|quick||||/etc/syslog-ng/syslog-ng.conf
-unix|tree|0|quick|1|||/etc/syslog-ng/conf.d
-unix|file|0|quick||||/etc/logrotate.conf
-unix|tree|0|quick|1|||/etc/logrotate.d
+unix|file|0|quick|||||/etc/syslog.conf
+unix|tree|0|quick|1||||/etc/syslog.d
+unix|file|0|quick|||||/etc/rsyslog.conf
+unix|tree|0|quick|1||||/etc/rsyslog.d
+unix|file|0|quick|||||/etc/syslog-ng/syslog-ng.conf
+unix|tree|0|quick|1||||/etc/syslog-ng/conf.d
+unix|file|0|quick|||||/etc/logrotate.conf
+unix|tree|0|quick|1||||/etc/logrotate.d
 # nix_cron: Which jobs are scheduled, and what do they run?
-unix|file|0|quick||||/etc/crontab
-unix|tree|0|quick|2|||/etc/cron.d
-unix|tree|0|quick|2|||/etc/cron.hourly
-unix|tree|0|quick|2|||/etc/cron.daily
-unix|tree|0|quick|2|||/etc/cron.weekly
-unix|tree|0|quick|2|||/etc/cron.monthly
-unix|tree|0|quick|2|||/var/spool/cron
-unix|tree|0|quick|2|||/var/spool/cron/crontabs
+unix|file|0|quick|||||/etc/crontab
+unix|tree|0|quick|2||||/etc/cron.d
+unix|tree|0|quick|2||||/etc/cron.hourly
+unix|tree|0|quick|2||||/etc/cron.daily
+unix|tree|0|quick|2||||/etc/cron.weekly
+unix|tree|0|quick|2||||/etc/cron.monthly
+unix|tree|0|quick|2||||/var/spool/cron
+unix|tree|0|quick|2||||/var/spool/cron/crontabs
 # nix_cron_access: Who may schedule jobs?
-unix|file|0|quick||||/etc/cron.allow
-unix|file|0|quick||||/etc/cron.deny
+unix|file|0|quick|||||/etc/cron.allow
+unix|file|0|quick|||||/etc/cron.deny
 # nix_boot_scripts: What runs at boot, outside systemd?
-unix|file|0|quick||||/etc/rc.local
-unix|tree|0|quick|1|||/etc/init.d
-unix|tree|0|quick|1|||/etc/rc.d
+unix|file|0|quick|||||/etc/rc.local
+unix|tree|0|quick|1||||/etc/init.d
+unix|tree|0|quick|1||||/etc/rc.d
 # nix_login_hooks: What runs when somebody logs in, and has authentication been altered?
-unix|file|0|quick||||/etc/profile
-unix|file|0|quick||||/etc/bash.bashrc
-unix|tree|0|quick|1|||/etc/profile.d
-unix|tree|0|quick|1|||/etc/update-motd.d
-unix|tree|0|quick|1|||/etc/pam.d
+unix|file|0|quick|||||/etc/profile
+unix|file|0|quick|||||/etc/bash.bashrc
+unix|tree|0|quick|1||||/etc/profile.d
+unix|tree|0|quick|1||||/etc/update-motd.d
+unix|tree|0|quick|1||||/etc/pam.d
 # nix_environment: Which variables and commands reach every session, whatever the shell?
-unix|file|0|quick||||/etc/environment
-unix|file|0|quick||||/etc/bashrc
-unix|file|0|quick||||/etc/zshrc
-unix|file|0|quick||||/etc/zprofile
-unix|file|0|quick||||/etc/zshenv
-unix|tree|0|quick|1|||/etc/zsh
+unix|file|0|quick|||||/etc/environment
+unix|file|0|quick|||||/etc/bashrc
+unix|file|0|quick|||||/etc/zshrc
+unix|file|0|quick|||||/etc/zprofile
+unix|file|0|quick|||||/etc/zshenv
+unix|tree|0|quick|1||||/etc/zsh
 # nix_inetd: Does a connection to a port start a program?
-unix|file|0|quick||||/etc/inetd.conf
-unix|file|0|quick||||/etc/xinetd.conf
-unix|tree|0|quick|1|||/etc/xinetd.d
+unix|file|0|quick|||||/etc/inetd.conf
+unix|file|0|quick|||||/etc/xinetd.conf
+unix|tree|0|quick|1||||/etc/xinetd.d
 # nix_authorized_keys: Which keys can log in as each user?
-unix|file|0|quick||||%user%/.ssh/authorized_keys
-unix|file|0|quick||||%user%/.ssh/authorized_keys2
+unix|file|0|quick|||||%user%/.ssh/authorized_keys
+unix|file|0|quick|||||%user%/.ssh/authorized_keys2
 # nix_ssh_client: Where has each user connected to over SSH, and with which keys?
-unix|file|0|quick||||%user%/.ssh/known_hosts
-unix|file|0|quick||||%user%/.ssh/config
-unix|file|0|quick||||%user%/.ssh/*.pub
+unix|file|0|quick|||||%user%/.ssh/known_hosts
+unix|file|0|quick|||||%user%/.ssh/config
+unix|file|0|quick|||||%user%/.ssh/*.pub
 # nix_shell_startup: What runs when each user opens a shell?
-unix|file|0|quick||||%user%/.bashrc
-unix|file|0|quick||||%user%/.bash_profile
-unix|file|0|quick||||%user%/.profile
-unix|file|0|quick||||%user%/.bash_logout
-unix|file|0|quick||||%user%/.zshrc
-unix|file|0|quick||||%user%/.zprofile
-unix|file|0|quick||||%user%/.bash_login
-unix|file|0|quick||||%user%/.bash_aliases
-unix|file|0|quick||||%user%/.kshrc
-unix|file|0|quick||||%user%/.zshenv
-unix|file|0|quick||||%user%/.zlogin
-unix|file|0|quick||||%user%/.zlogout
-unix|file|0|quick||||%user%/.config/fish/config.fish
-unix|tree|0|quick|1|||%user%/.config/fish/conf.d
+unix|file|0|quick|||||%user%/.bashrc
+unix|file|0|quick|||||%user%/.bash_profile
+unix|file|0|quick|||||%user%/.profile
+unix|file|0|quick|||||%user%/.bash_logout
+unix|file|0|quick|||||%user%/.zshrc
+unix|file|0|quick|||||%user%/.zprofile
+unix|file|0|quick|||||%user%/.bash_login
+unix|file|0|quick|||||%user%/.bash_aliases
+unix|file|0|quick|||||%user%/.kshrc
+unix|file|0|quick|||||%user%/.zshenv
+unix|file|0|quick|||||%user%/.zlogin
+unix|file|0|quick|||||%user%/.zlogout
+unix|file|0|quick|||||%user%/.config/fish/config.fish
+unix|tree|0|quick|1||||%user%/.config/fish/conf.d
 # nix_shell_history: What did each user type?
-unix|file|0|quick||||%user%/.bash_history
-unix|file|0|quick||||%user%/.zsh_history
-unix|file|0|quick||||%user%/.sh_history
-unix|file|0|quick||||%user%/.ash_history
-unix|file|0|quick||||%user%/.local/share/fish/fish_history
+unix|file|0|quick|||||%user%/.bash_history
+unix|file|0|quick|||||%user%/.zsh_history
+unix|file|0|quick|||||%user%/.sh_history
+unix|file|0|quick|||||%user%/.ash_history
+unix|file|0|quick|||||%user%/.local/share/fish/fish_history
 # nix_app_history: What did each user do inside editors, interpreters and database clients?
-unix|file|0|quick||||%user%/.python_history
-unix|file|0|quick||||%user%/.mysql_history
-unix|file|0|quick||||%user%/.psql_history
-unix|file|0|quick||||%user%/.viminfo
-unix|file|0|quick||||%user%/.lesshst
-unix|file|0|quick||||%user%/.sqlite_history
-unix|file|0|quick||||%user%/.rediscli_history
-unix|file|0|quick||||%user%/.node_repl_history
-unix|file|0|quick||||%user%/.dbshell
-unix|file|0|quick||||%user%/.wget-hsts
+unix|file|0|quick|||||%user%/.python_history
+unix|file|0|quick|||||%user%/.mysql_history
+unix|file|0|quick|||||%user%/.psql_history
+unix|file|0|quick|||||%user%/.viminfo
+unix|file|0|quick|||||%user%/.lesshst
+unix|file|0|quick|||||%user%/.sqlite_history
+unix|file|0|quick|||||%user%/.rediscli_history
+unix|file|0|quick|||||%user%/.node_repl_history
+unix|file|0|quick|||||%user%/.dbshell
+unix|file|0|quick|||||%user%/.wget-hsts
 # nix_ssh_rc: What runs when somebody logs in over SSH, before their shell?
-unix|file|0|quick||||/etc/ssh/sshrc
-unix|file|0|quick||||%user%/.ssh/rc
-unix|file|0|quick||||%user%/.ssh/environment
+unix|file|0|quick|||||/etc/ssh/sshrc
+unix|file|0|quick|||||%user%/.ssh/rc
+unix|file|0|quick|||||%user%/.ssh/environment
+# nix_shell_history_more: The same, in other shells, and the copies that some keep of the previous one.
+unix|file|0|quick|||||%user%/.bash_history?*
+unix|file|0|quick|||||%user%/.zsh_history?*
+unix|file|0|quick|||||%user%/.zhistory
+unix|file|0|quick|||||%user%/.histfile
+unix|file|0|quick|||||%user%/.history
+unix|file|0|quick|||||%user%/.mksh_history
+unix|file|0|quick|||||%user%/.ksh_history
+unix|file|0|quick|||||%user%/.local/share/powershell/PSReadLine/ConsoleHost_history.txt
 # nix_anydesk: Who connected with AnyDesk, from which address, and which files were moved?
-unix|tree|0|quick|3|*.trace* *.conf *.txt||%user%/.anydesk
-unix|tree|0|quick|3|*.trace* *.conf *.txt||/etc/anydesk
+unix|tree|0|quick|3|*.trace* *.conf *.txt|||%user%/.anydesk
+unix|tree|0|quick|3|*.trace* *.conf *.txt|||/etc/anydesk
 # nix_agents: Is there a MeshAgent or ScreenConnect here, and which server does it obey?
-unix|tree|0|quick|3|*.msh *.log *.txt *.config||/usr/local/mesh_services
-unix|tree|0|quick|3|*.msh *.log *.txt *.config||/usr/local/mesh
-unix|tree|0|quick|3|*.msh *.log *.txt *.config||/opt/meshagent
-unix|tree|0|quick|3|*.msh *.log *.txt *.config||/opt/screenconnect*
-unix|tree|0|quick|3|*.msh *.log *.txt *.config||/opt/connectwisecontrol*
+unix|tree|0|quick|3|*.msh *.log *.txt *.config|||/usr/local/mesh_services
+unix|tree|0|quick|3|*.msh *.log *.txt *.config|||/usr/local/mesh
+unix|tree|0|quick|3|*.msh *.log *.txt *.config|||/opt/meshagent
+unix|tree|0|quick|3|*.msh *.log *.txt *.config|||/opt/screenconnect*
+unix|tree|0|quick|3|*.msh *.log *.txt *.config|||/opt/connectwisecontrol*
 # nix_vnc: Was a VNC session opened, and when?
-unix|tree|0|quick|2|*.log config xstartup||%user%/.vnc
-unix|tree|0|quick|2|*.log config xstartup||%user%/.config/tigervnc
-unix|tree|0|quick|2|*.log config xstartup||%user%/.local/state/tigervnc
+unix|tree|0|quick|2|*.log config xstartup|||%user%/.vnc
+unix|tree|0|quick|2|*.log config xstartup|||%user%/.config/tigervnc
+unix|tree|0|quick|2|*.log config xstartup|||%user%/.local/state/tigervnc
 # nix_tunnels: Is there a tunnel that lets somebody in, or traffic out, past the firewall?
-unix|tree|0|quick|2|*.yml *.yaml *.json *.log||%user%/.cloudflared
-unix|tree|0|quick|2|*.yml *.yaml *.json *.log||/etc/cloudflared
-unix|tree|0|quick|2|*.yml *.yaml *.json *.log||/usr/local/etc/cloudflared
-unix|tree|0|quick|2|*.yml *.yaml *.json *.log||%user%/.config/ngrok
-unix|tree|0|quick|2|*.yml *.yaml *.json *.log||%user%/.ngrok2
-unix|tree|0|quick|2|*.yml *.yaml *.json *.log||%user%/.vscode/cli
+unix|tree|0|quick|2|*.yml *.yaml *.json *.log|||%user%/.cloudflared
+unix|tree|0|quick|2|*.yml *.yaml *.json *.log|||/etc/cloudflared
+unix|tree|0|quick|2|*.yml *.yaml *.json *.log|||/usr/local/etc/cloudflared
+unix|tree|0|quick|2|*.yml *.yaml *.json *.log|||%user%/.config/ngrok
+unix|tree|0|quick|2|*.yml *.yaml *.json *.log|||%user%/.ngrok2
+unix|tree|0|quick|2|*.yml *.yaml *.json *.log|||%user%/.vscode/cli
 # nix_rclone: Where was data copied to with rclone? Its file has the destinations.
-unix|file|0|quick||||%user%/.config/rclone/rclone.conf
-unix|file|0|quick||||%user%/.rclone.conf
+unix|file|0|quick|||||%user%/.config/rclone/rclone.conf
+unix|file|0|quick|||||%user%/.rclone.conf
 # nix_file_transfer: What was sent with MEGA or FileZilla, and to which servers?
-unix|tree|0|quick|2|*.log* *.xml *.sqlite3*||%user%/.megaCmd
-unix|tree|0|quick|2|*.log* *.xml *.sqlite3*||%user%/.config/filezilla
+unix|tree|0|quick|2|*.log* *.xml *.sqlite3*|||%user%/.megaCmd
+unix|tree|0|quick|2|*.log* *.xml *.sqlite3*|||%user%/.config/filezilla
 # lin_identity: Which host is this, and in what time zone?
-linux|file|0|quick||||/etc/hostname
-linux|file|0|quick||||/etc/machine-id
-linux|file|0|quick||||/etc/timezone
-linux|file|0|quick||||/etc/os-release
+linux|file|0|quick|||||/etc/hostname
+linux|file|0|quick|||||/etc/machine-id
+linux|file|0|quick|||||/etc/timezone
+linux|file|0|quick|||||/etc/os-release
 # lin_passwords: Which accounts have a password, and when was it changed?
-linux|file|1|quick||||/etc/shadow
-linux|file|1|quick||||/etc/gshadow
+linux|file|1|quick|||||/etc/shadow
+linux|file|1|quick|||||/etc/gshadow
 # lin_password_backups: Which accounts had a password before the last change?
-linux|file|1|quick||||/etc/shadow-
-linux|file|1|quick||||/etc/gshadow-
+linux|file|1|quick|||||/etc/shadow-
+linux|file|1|quick|||||/etc/gshadow-
 # lin_sessions: Who is logged in now?
-linux|file|0|quick||||/run/utmp
+linux|file|0|quick|||||/run/utmp
+# lin_system_config: Who may log on and how, and what is mounted, shared or trusted?
+linux|file|0|quick|||||/etc/fstab
+linux|file|0|quick|||||/etc/exports
+linux|file|0|quick|||||/etc/login.defs
+linux|tree|0|quick|6||||/etc/security
+linux|file|0|quick|||||/etc/hosts.equiv
+linux|file|0|quick|||||%user%/.rhosts
+linux|file|0|quick|||||%user%/.shosts
+linux|file|0|quick|||||/etc/selinux/config
+linux|tree|0|quick|6||||/etc/netplan
+linux|tree|0|quick|6||||/etc/sysconfig/network-scripts
+linux|tree|0|quick|6||||/etc/systemd/network
+linux|file|0|quick|||||/etc/krb5.conf
+linux|file|0|quick|||||/etc/sssd/sssd.conf
+# lin_firewall_config: Which firewall rules come back after a restart?
+linux|tree|0|quick|6||||/etc/iptables
+linux|file|0|quick|||||/etc/sysconfig/iptables
+linux|file|0|quick|||||/etc/sysconfig/ip6tables
+linux|file|0|quick|||||/etc/nftables.conf
+linux|tree|0|quick|6||||/etc/nftables
+linux|tree|0|quick|6||||/etc/ufw
+linux|tree|0|quick|6||||/etc/firewalld
 # lin_audit_config: What does auditd watch, and has it been weakened?
-linux|tree|1|quick|2|||/etc/audit
+linux|tree|1|quick|2||||/etc/audit
+# lin_login_databases: Who logged on? Where recent distributions keep it, in place of wtmp and lastlog.
+linux|tree|0|quick|6|*.db *.db-wal *.db-shm *.db-journal|||/var/lib/wtmpdb
+linux|tree|0|quick|6|*.db *.db-wal *.db-shm *.db-journal|||/var/lib/lastlog
 # lin_systemd_units: Which services and timers start on their own?
-linux|tree|0|quick|2|*.service *.timer||/etc/systemd/system
-linux|tree|0|quick|2|*.service *.timer||/lib/systemd/system
-linux|tree|0|quick|2|*.service *.timer||/usr/lib/systemd/system
-linux|tree|0|quick|2|*.service *.timer||/etc/systemd/user
+linux|tree|0|quick|2|*.service *.timer|||/etc/systemd/system
+linux|tree|0|quick|2|*.service *.timer|||/lib/systemd/system
+linux|tree|0|quick|2|*.service *.timer|||/usr/lib/systemd/system
+linux|tree|0|quick|2|*.service *.timer|||/etc/systemd/user
 # lin_preload: Is a library forced into every process? Any entry in ld.so.preload is a strong sign of a rootkit.
-linux|file|0|quick||||/etc/ld.so.preload
-linux|tree|0|quick|1|||/etc/ld.so.conf.d
+linux|file|0|quick|||||/etc/ld.so.preload
+linux|tree|0|quick|1||||/etc/ld.so.conf.d
 # lin_pam_modules: Are there authentication modules where only the distribution should put them?
-linux|tree|0|quick|1|||/lib/security
-linux|tree|0|quick|1|||/lib64/security
-linux|tree|0|quick|1|||/lib/x86_64-linux-gnu/security
-linux|tree|0|quick|1|||/lib/aarch64-linux-gnu/security
-linux|tree|0|quick|1|||/lib/i386-linux-gnu/security
-linux|tree|0|quick|1|||/lib/arm-linux-gnueabihf/security
+linux|tree|0|quick|1||||/lib/security
+linux|tree|0|quick|1||||/lib64/security
+linux|tree|0|quick|1||||/lib/x86_64-linux-gnu/security
+linux|tree|0|quick|1||||/lib/aarch64-linux-gnu/security
+linux|tree|0|quick|1||||/lib/i386-linux-gnu/security
+linux|tree|0|quick|1||||/lib/arm-linux-gnueabihf/security
 # lin_systemd_dropins: Which services were changed without touching their file, and what starts them? Drop-ins, sockets, watched paths and links that enable them.
-linux|tree|0|quick|2|*.conf *.socket *.path *.mount *.automount *.target||/etc/systemd/system
-linux|tree|0|quick|2|*.conf *.socket *.path *.mount *.automount *.target||/etc/systemd/user
+linux|tree|0|quick|2|*.conf *.socket *.path *.mount *.automount *.target|||/etc/systemd/system
+linux|tree|0|quick|2|*.conf *.socket *.path *.mount *.automount *.target|||/etc/systemd/user
 # lin_systemd_vendor: The same, where packages put theirs.
-linux|tree|0|quick|2|*.conf *.socket *.path||/lib/systemd/system
-linux|tree|0|quick|2|*.conf *.socket *.path||/usr/lib/systemd/system
+linux|tree|0|quick|2|*.conf *.socket *.path|||/lib/systemd/system
+linux|tree|0|quick|2|*.conf *.socket *.path|||/usr/lib/systemd/system
 # lin_systemd_local: Are there units where few people look? Installed by hand, or created on the fly with systemd-run and gone after a restart.
-linux|tree|0|quick|2|||/usr/local/lib/systemd/system
-linux|tree|0|quick|2|||/run/systemd/system
-linux|tree|0|quick|2|||/run/systemd/transient
+linux|tree|0|quick|2||||/usr/local/lib/systemd/system
+linux|tree|0|quick|2||||/run/systemd/system
+linux|tree|0|quick|2||||/run/systemd/transient
 # lin_systemd_user: Which services has each user started for themselves, without being root?
-linux|tree|0|quick|2|||%user%/.config/systemd/user
-linux|tree|0|quick|2|||%user%/.local/share/systemd/user
+linux|tree|0|quick|2||||%user%/.config/systemd/user
+linux|tree|0|quick|2||||%user%/.local/share/systemd/user
 # lin_systemd_generators: Does a program write units at every boot?
-linux|tree|0|quick|1|||/etc/systemd/system-generators
-linux|tree|0|quick|1|||/usr/local/lib/systemd/system-generators
-linux|tree|0|quick|1|||/etc/systemd/user-generators
+linux|tree|0|quick|1||||/etc/systemd/system-generators
+linux|tree|0|quick|1||||/usr/local/lib/systemd/system-generators
+linux|tree|0|quick|1||||/etc/systemd/user-generators
 # lin_systemd_config: Does the journal survive a restart, and how is systemd set up?
-linux|tree|0|quick|2|*.conf||/etc/systemd
+linux|tree|0|quick|2|*.conf|||/etc/systemd
 # lin_at_anacron: Which jobs were left for later with at, or run by anacron?
-linux|tree|0|quick|2|||/var/spool/at
-linux|file|0|quick||||/etc/anacrontab
-linux|tree|0|quick|2|||/var/spool/anacron
-linux|file|0|quick||||/etc/at.allow
-linux|file|0|quick||||/etc/at.deny
+linux|tree|0|quick|2||||/var/spool/at
+linux|file|0|quick|||||/etc/anacrontab
+linux|tree|0|quick|2||||/var/spool/anacron
+linux|file|0|quick|||||/etc/at.allow
+linux|file|0|quick|||||/etc/at.deny
 # lin_udev: What runs when a device is connected?
-linux|tree|0|quick|1|||/etc/udev/rules.d
-linux|tree|0|quick|1|||/run/udev/rules.d
-linux|tree|0|quick|1|||/usr/local/lib/udev/rules.d
+linux|tree|0|quick|1||||/etc/udev/rules.d
+linux|tree|0|quick|1||||/run/udev/rules.d
+linux|tree|0|quick|1||||/usr/local/lib/udev/rules.d
 # lin_modules_load: Which kernel modules are loaded at boot, with which options, and what runs in their place?
-linux|file|0|quick||||/etc/modules
-linux|tree|0|quick|1|||/etc/modules-load.d
-linux|tree|0|quick|1|||/etc/modprobe.d
-linux|file|0|quick||||/etc/modprobe.conf
+linux|file|0|quick|||||/etc/modules
+linux|tree|0|quick|1||||/etc/modules-load.d
+linux|tree|0|quick|1||||/etc/modprobe.d
+linux|file|0|quick|||||/etc/modprobe.conf
 # lin_kernel_settings: Were protections of the kernel turned off, and what is added to its boot?
-linux|file|0|quick||||/etc/sysctl.conf
-linux|tree|0|quick|2|||/etc/sysctl.d
-linux|file|0|quick||||/etc/default/grub
-linux|tree|0|quick|2|||/etc/default/grub.d
-linux|tree|0|quick|2|||/etc/initramfs-tools/hooks
-linux|tree|0|quick|2|||/etc/initramfs-tools/scripts
-linux|tree|0|quick|2|||/etc/dracut.conf.d
-linux|tree|0|quick|2|||/etc/binfmt.d
+linux|file|0|quick|||||/etc/sysctl.conf
+linux|tree|0|quick|2||||/etc/sysctl.d
+linux|file|0|quick|||||/etc/default/grub
+linux|tree|0|quick|2||||/etc/default/grub.d
+linux|tree|0|quick|2||||/etc/initramfs-tools/hooks
+linux|tree|0|quick|2||||/etc/initramfs-tools/scripts
+linux|tree|0|quick|2||||/etc/dracut.conf.d
+linux|tree|0|quick|2||||/etc/binfmt.d
 # lin_autostart: What opens with the desktop?
-linux|tree|0|quick|1|||/etc/xdg/autostart
-linux|tree|0|quick|1|||%user%/.config/autostart
-linux|file|0|quick||||%user%/.xprofile
-linux|file|0|quick||||%user%/.xinitrc
-linux|file|0|quick||||%user%/.xsession
+linux|tree|0|quick|1||||/etc/xdg/autostart
+linux|tree|0|quick|1||||%user%/.config/autostart
+linux|file|0|quick|||||%user%/.xprofile
+linux|file|0|quick|||||%user%/.xinitrc
+linux|file|0|quick|||||%user%/.xsession
 # lin_package_hooks: Does something run on every update, and where do packages come from?
-linux|file|0|quick||||/etc/apt/apt.conf
-linux|tree|0|quick|1|||/etc/apt/apt.conf.d
-linux|file|0|quick||||/etc/apt/sources.list
-linux|tree|0|quick|1|||/etc/apt/sources.list.d
-linux|tree|0|quick|1|||/etc/dpkg/dpkg.cfg.d
-linux|file|0|quick||||/etc/yum.conf
-linux|tree|0|quick|1|||/etc/yum.repos.d
-linux|tree|0|quick|1|||/etc/yum/pluginconf.d
-linux|file|0|quick||||/etc/dnf/dnf.conf
-linux|tree|0|quick|1|||/etc/dnf/plugins
+linux|file|0|quick|||||/etc/apt/apt.conf
+linux|tree|0|quick|1||||/etc/apt/apt.conf.d
+linux|file|0|quick|||||/etc/apt/sources.list
+linux|tree|0|quick|1||||/etc/apt/sources.list.d
+linux|tree|0|quick|1||||/etc/dpkg/dpkg.cfg.d
+linux|file|0|quick|||||/etc/yum.conf
+linux|tree|0|quick|1||||/etc/yum.repos.d
+linux|tree|0|quick|1||||/etc/yum/pluginconf.d
+linux|file|0|quick|||||/etc/dnf/dnf.conf
+linux|tree|0|quick|1||||/etc/dnf/plugins
 # lin_network_hooks: What runs when the network comes up?
-linux|tree|0|quick|2|||/etc/NetworkManager/dispatcher.d
-linux|tree|0|quick|2|||/etc/networkd-dispatcher
-linux|file|0|quick||||/etc/network/interfaces
-linux|tree|0|quick|2|||/etc/network/interfaces.d
-linux|tree|0|quick|2|||/etc/network/if-pre-up.d
-linux|tree|0|quick|2|||/etc/network/if-up.d
-linux|tree|0|quick|2|||/etc/network/if-down.d
-linux|tree|0|quick|2|||/etc/network/if-post-down.d
-linux|tree|0|quick|2|||/etc/dhcp/dhclient-enter-hooks.d
-linux|tree|0|quick|2|||/etc/dhcp/dhclient-exit-hooks.d
+linux|tree|0|quick|2||||/etc/NetworkManager/dispatcher.d
+linux|tree|0|quick|2||||/etc/networkd-dispatcher
+linux|file|0|quick|||||/etc/network/interfaces
+linux|tree|0|quick|2||||/etc/network/interfaces.d
+linux|tree|0|quick|2||||/etc/network/if-pre-up.d
+linux|tree|0|quick|2||||/etc/network/if-up.d
+linux|tree|0|quick|2||||/etc/network/if-down.d
+linux|tree|0|quick|2||||/etc/network/if-post-down.d
+linux|tree|0|quick|2||||/etc/dhcp/dhclient-enter-hooks.d
+linux|tree|0|quick|2||||/etc/dhcp/dhclient-exit-hooks.d
 # lin_polkit: Who may do privileged things without sudo?
-linux|tree|1|quick|3|||/etc/polkit-1/rules.d
-linux|tree|1|quick|3|||/etc/polkit-1/localauthority
+linux|tree|1|quick|3||||/etc/polkit-1/rules.d
+linux|tree|1|quick|3||||/etc/polkit-1/localauthority
+# lin_staging: What was left where anybody can write? Tools, scripts and stolen data usually pass through here.
+linux|tree|0|quick|6|||20|/tmp
+linux|tree|0|quick|6|||20|/var/tmp
+linux|tree|0|quick|6|||20|/dev/shm
+# lin_trash: What did each user delete, and when?
+linux|tree|0|quick|6|*.trashinfo|||%user%/.local/share/Trash/info
+# lin_recent_files: Which files did each user open on the desktop?
+linux|file|0|quick|||||%user%/.local/share/recently-used.xbel
+# lin_browser_history: Which sites did each user visit, and what did they download?
+linux|tree|0|quick|3|places.sqlite places.sqlite-wal places.sqlite-shm History History-journal History-wal History-shm|||%user%/.mozilla/firefox
+linux|tree|0|quick|3|places.sqlite places.sqlite-wal places.sqlite-shm History History-journal History-wal History-shm|||%user%/snap/firefox/common/.mozilla/firefox
+linux|tree|0|quick|3|places.sqlite places.sqlite-wal places.sqlite-shm History History-journal History-wal History-shm|||%user%/.config/google-chrome
+linux|tree|0|quick|3|places.sqlite places.sqlite-wal places.sqlite-shm History History-journal History-wal History-shm|||%user%/.config/chromium
+linux|tree|0|quick|3|places.sqlite places.sqlite-wal places.sqlite-shm History History-journal History-wal History-shm|||%user%/snap/chromium/common/chromium
 # lin_teamviewer: Who connected with TeamViewer?
-linux|tree|0|quick|3|*.log Connections*.txt tvchatfilecache.db*||/opt/teamviewer/logfiles
-linux|tree|0|quick|3|*.log Connections*.txt tvchatfilecache.db*||%user%/.local/share/teamviewer*
+linux|tree|0|quick|3|*.log Connections*.txt tvchatfilecache.db*|||/opt/teamviewer/logfiles
+linux|tree|0|quick|3|*.log Connections*.txt tvchatfilecache.db*|||%user%/.local/share/teamviewer*
 # lin_remote_desktops: The same, with RustDesk and Splashtop.
-linux|tree|0|quick|3|||%user%/.local/share/logs/RustDesk
-linux|tree|0|quick|3|||%user%/.config/rustdesk
-linux|tree|0|quick|3|||/opt/splashtop*/log
-linux|tree|0|quick|3|||/opt/splashtop*/config
+linux|tree|0|quick|3||||%user%/.local/share/logs/RustDesk
+linux|tree|0|quick|3||||%user%/.config/rustdesk
+linux|tree|0|quick|3||||/opt/splashtop*/log
+linux|tree|0|quick|3||||/opt/splashtop*/config
 # lin_vpn: Which private networks does this host join?
-linux|tree|1|quick|3|*.conf *.ovpn *.json||/etc/wireguard
-linux|tree|1|quick|3|*.conf *.ovpn *.json||/etc/openvpn
-linux|tree|1|quick|3|*.conf *.ovpn *.json||/etc/netbird
-linux|tree|1|quick|3|*.conf *.ovpn *.json||/var/lib/zerotier-one
+linux|tree|1|quick|3|*.conf *.ovpn *.json|||/etc/wireguard
+linux|tree|1|quick|3|*.conf *.ovpn *.json|||/etc/openvpn
+linux|tree|1|quick|3|*.conf *.ovpn *.json|||/etc/netbird
+linux|tree|1|quick|3|*.conf *.ovpn *.json|||/var/lib/zerotier-one
 # lin_file_transfer: What was sent with MEGAsync, or with FileZilla installed as a Flatpak?
-linux|tree|0|quick|4|*.log* *.db *.db-wal *.xml *.sqlite3*||%user%/.local/share/data/Mega Limited/MEGAsync
-linux|tree|0|quick|4|*.log* *.db *.db-wal *.xml *.sqlite3*||%user%/.var/app/org.filezillaproject.Filezilla
+linux|tree|0|quick|4|*.log* *.db *.db-wal *.xml *.sqlite3*|||%user%/.local/share/data/Mega Limited/MEGAsync
+linux|tree|0|quick|4|*.log* *.db *.db-wal *.xml *.sqlite3*|||%user%/.var/app/org.filezillaproject.Filezilla
 # mac_launchd: What does launchd start, for the system and for each user?
-macos|tree|0|quick|1|*.plist||/Library/LaunchDaemons
-macos|tree|0|quick|1|*.plist||/Library/LaunchAgents
-macos|tree|0|quick|1|*.plist||%user%/Library/LaunchAgents
+macos|tree|0|quick|1|*.plist|||/Library/LaunchDaemons
+macos|tree|0|quick|1|*.plist|||/Library/LaunchAgents
+macos|tree|0|quick|1|*.plist|||%user%/Library/LaunchAgents
 # mac_login_items: Which items were allowed to open at login or in the background?
-macos|tree|0|quick|1|||/var/db/com.apple.backgroundtaskmanagement
-macos|file|0|quick||||%user%/Library/Application Support/com.apple.backgroundtaskmanagementagent/backgrounditems.btm
+macos|tree|0|quick|1||||/var/db/com.apple.backgroundtaskmanagement
+macos|file|0|quick|||||%user%/Library/Application Support/com.apple.backgroundtaskmanagementagent/backgrounditems.btm
 # mac_cron_at: Which jobs are scheduled with cron or at?
-macos|tree|1|quick|1|||/var/at/tabs
-macos|tree|1|quick|1|||/var/at/jobs
+macos|tree|1|quick|1||||/var/at/tabs
+macos|tree|1|quick|1||||/var/at/jobs
 # mac_periodic: What runs every day, week and month, or on a system event?
-macos|tree|0|quick|3|||/etc/periodic
-macos|file|0|quick||||/etc/periodic.conf
-macos|tree|0|quick|3|||/etc/emond.d
-macos|tree|0|quick|3|||/Library/StartupItems
+macos|tree|0|quick|3||||/etc/periodic
+macos|file|0|quick|||||/etc/periodic.conf
+macos|tree|0|quick|3||||/etc/emond.d
+macos|tree|0|quick|3||||/Library/StartupItems
 # mac_firewall_rules: Has the packet filter been altered?
-macos|file|0|quick||||/etc/pf.conf
-macos|tree|0|quick|1|||/etc/pf.anchors
+macos|file|0|quick|||||/etc/pf.conf
+macos|tree|0|quick|1||||/etc/pf.anchors
 # mac_managed_preferences: Which settings were forced on this Mac by a configuration profile?
-macos|tree|0|quick|2|||/Library/Managed Preferences
+macos|tree|0|quick|2||||/Library/Managed Preferences
 # mac_privacy_permissions: Which programs may read the disk, the screen, the keyboard or the camera?
-macos|file|1|quick||||/Library/Application Support/com.apple.TCC/TCC.db
-macos|file|1|quick||||/Library/Application Support/com.apple.TCC/TCC.db-wal
-macos|file|1|quick||||/Library/Application Support/com.apple.TCC/TCC.db-shm
-macos|file|1|quick||||%user%/Library/Application Support/com.apple.TCC/TCC.db
-macos|file|1|quick||||%user%/Library/Application Support/com.apple.TCC/TCC.db-wal
-macos|file|1|quick||||%user%/Library/Application Support/com.apple.TCC/TCC.db-shm
+macos|file|1|quick|||||/Library/Application Support/com.apple.TCC/TCC.db
+macos|file|1|quick|||||/Library/Application Support/com.apple.TCC/TCC.db-wal
+macos|file|1|quick|||||/Library/Application Support/com.apple.TCC/TCC.db-shm
+macos|file|1|quick|||||%user%/Library/Application Support/com.apple.TCC/TCC.db
+macos|file|1|quick|||||%user%/Library/Application Support/com.apple.TCC/TCC.db-wal
+macos|file|1|quick|||||%user%/Library/Application Support/com.apple.TCC/TCC.db-shm
 # mac_quarantine: What was downloaded, with which program and from where?
-macos|file|0|quick||||%user%/Library/Preferences/com.apple.LaunchServices.QuarantineEventsV2
-macos|file|0|quick||||%user%/Library/Preferences/com.apple.LaunchServices.QuarantineEventsV2-wal
-macos|file|0|quick||||%user%/Library/Preferences/com.apple.LaunchServices.QuarantineEventsV2-shm
+macos|file|0|quick|||||%user%/Library/Preferences/com.apple.LaunchServices.QuarantineEventsV2
+macos|file|0|quick|||||%user%/Library/Preferences/com.apple.LaunchServices.QuarantineEventsV2-wal
+macos|file|0|quick|||||%user%/Library/Preferences/com.apple.LaunchServices.QuarantineEventsV2-shm
 # mac_app_usage: Which applications did each user have in front, and when?
-macos|file|1|quick||||%user%/Library/Application Support/Knowledge/knowledgeC.db
-macos|file|1|quick||||%user%/Library/Application Support/Knowledge/knowledgeC.db-wal
-macos|file|1|quick||||%user%/Library/Application Support/Knowledge/knowledgeC.db-shm
-macos|file|1|quick||||/var/db/CoreDuet/Knowledge/knowledgeC.db
-macos|file|1|quick||||/var/db/CoreDuet/Knowledge/knowledgeC.db-wal
-macos|file|1|quick||||/var/db/CoreDuet/Knowledge/knowledgeC.db-shm
+macos|file|1|quick|||||%user%/Library/Application Support/Knowledge/knowledgeC.db
+macos|file|1|quick|||||%user%/Library/Application Support/Knowledge/knowledgeC.db-wal
+macos|file|1|quick|||||%user%/Library/Application Support/Knowledge/knowledgeC.db-shm
+macos|file|1|quick|||||/var/db/CoreDuet/Knowledge/knowledgeC.db
+macos|file|1|quick|||||/var/db/CoreDuet/Knowledge/knowledgeC.db-wal
+macos|file|1|quick|||||/var/db/CoreDuet/Knowledge/knowledgeC.db-shm
 # mac_recent_items: Which files, applications and servers did each user open?
-macos|tree|0|quick|2|*.sfl *.sfl2 *.sfl3 *.sfl4||%user%/Library/Application Support/com.apple.sharedfilelist
+macos|tree|0|quick|2|*.sfl *.sfl2 *.sfl3 *.sfl4|||%user%/Library/Application Support/com.apple.sharedfilelist
 # mac_zsh_sessions: What did each user type, in each window of the terminal?
-macos|tree|0|quick|1|||%user%/.zsh_sessions
+macos|tree|0|quick|1||||%user%/.zsh_sessions
 # mac_safari_history: Which sites did each user visit, and what did they download?
-macos|file|1|quick||||%user%/Library/Safari/History.db
-macos|file|1|quick||||%user%/Library/Safari/History.db-wal
-macos|file|1|quick||||%user%/Library/Safari/History.db-shm
-macos|file|1|quick||||%user%/Library/Safari/Downloads.plist
+macos|file|1|quick|||||%user%/Library/Safari/History.db
+macos|file|1|quick|||||%user%/Library/Safari/History.db-wal
+macos|file|1|quick|||||%user%/Library/Safari/History.db-shm
+macos|file|1|quick|||||%user%/Library/Safari/Downloads.plist
 # mac_chromium_history: The same, in Chrome and Edge.
-macos|tree|0|quick|2|History History-journal History-wal History-shm||%user%/Library/Application Support/Google/Chrome
-macos|tree|0|quick|2|History History-journal History-wal History-shm||%user%/Library/Application Support/Microsoft Edge
+macos|tree|0|quick|2|History History-journal History-wal History-shm|||%user%/Library/Application Support/Google/Chrome
+macos|tree|0|quick|2|History History-journal History-wal History-shm|||%user%/Library/Application Support/Microsoft Edge
 # mac_firefox_history: The same, in Firefox.
-macos|tree|0|quick|2|places.sqlite places.sqlite-wal places.sqlite-shm||%user%/Library/Application Support/Firefox/Profiles
+macos|tree|0|quick|2|places.sqlite places.sqlite-wal places.sqlite-shm|||%user%/Library/Application Support/Firefox/Profiles
 # mac_remote_access: Who connected with TeamViewer or RustDesk, and is there a tunnel of ngrok or cloudflared?
-macos|tree|0|quick|3|*.log *.txt *.toml *.yml *.yaml||%user%/Library/Logs/TeamViewer
-macos|tree|0|quick|3|*.log *.txt *.toml *.yml *.yaml||%user%/Library/Logs/RustDesk
-macos|tree|0|quick|3|*.log *.txt *.toml *.yml *.yaml||%user%/Library/Preferences/com.carriez.RustDesk
-macos|tree|0|quick|3|*.log *.txt *.toml *.yml *.yaml||%user%/Library/Application Support/ngrok
+macos|tree|0|quick|3|*.log *.txt *.toml *.yml *.yaml|||%user%/Library/Logs/TeamViewer
+macos|tree|0|quick|3|*.log *.txt *.toml *.yml *.yaml|||%user%/Library/Logs/RustDesk
+macos|tree|0|quick|3|*.log *.txt *.toml *.yml *.yaml|||%user%/Library/Preferences/com.carriez.RustDesk
+macos|tree|0|quick|3|*.log *.txt *.toml *.yml *.yaml|||%user%/Library/Application Support/ngrok
 # mac_megasync: What was sent with MEGAsync?
-macos|tree|0|quick|3|*.log* *.db *.db-wal||%user%/Library/Application Support/Mega Limited/MEGAsync
+macos|tree|0|quick|3|*.log* *.db *.db-wal|||%user%/Library/Application Support/Mega Limited/MEGAsync
 # mac_os_version: Which version of macOS is this?
-macos|file|0|quick||||/System/Library/CoreServices/SystemVersion.plist
+macos|file|0|quick|||||/System/Library/CoreServices/SystemVersion.plist
 # mac_accounts: Which local accounts are there, and when were their passwords changed?
-macos|tree|1|quick|1|||/var/db/dslocal/nodes/Default/users
-macos|file|1|quick||||/var/db/dslocal/nodes/Default/groups/admin.plist
+macos|tree|1|quick|1||||/var/db/dslocal/nodes/Default/users
+macos|file|1|quick|||||/var/db/dslocal/nodes/Default/groups/admin.plist
 # mac_install_history: What was installed, and when?
-macos|file|0|quick||||/Library/Receipts/InstallHistory.plist
+macos|file|0|quick|||||/Library/Receipts/InstallHistory.plist
 # mac_library_logs: What did applications log, and which ones crashed?
-macos|tree|0|quick|3|||/Library/Logs
-macos|tree|0|quick|3|||%user%/Library/Logs/DiagnosticReports
+macos|tree|0|quick|3||||/Library/Logs
+macos|tree|0|quick|3||||%user%/Library/Logs/DiagnosticReports
 # mac_fsevents: Which files were created, renamed and deleted? The nearest thing to the NTFS change journal.
-macos|tree|1|quick|1|||/System/Volumes/Data/.fseventsd
+macos|tree|1|quick|1||||/System/Volumes/Data/.fseventsd
 # bsd_passwords: Which accounts have a password, and when does it expire?
-freebsd|file|1|quick||||/etc/master.passwd
+freebsd|file|1|quick|||||/etc/master.passwd
 # bsd_identity: Which host is this?
-freebsd|file|0|quick||||/etc/hostid
-freebsd|file|0|quick||||/etc/machine-id
-freebsd|file|0|quick||||/etc/os-release
-freebsd|file|0|quick||||/var/run/os-release
-freebsd|file|0|quick||||/var/db/zoneinfo
+freebsd|file|0|quick|||||/etc/hostid
+freebsd|file|0|quick|||||/etc/machine-id
+freebsd|file|0|quick|||||/etc/os-release
+freebsd|file|0|quick|||||/var/run/os-release
+freebsd|file|0|quick|||||/var/db/zoneinfo
 # bsd_packages: What was installed, and when?
-freebsd|file|0|quick||||/var/db/pkg/local.sqlite
+freebsd|file|0|quick|||||/var/db/pkg/local.sqlite
 # bsd_accounting: Which commands ran, if process accounting was on?
-freebsd|tree|1|quick|1|||/var/account
+freebsd|tree|1|quick|1||||/var/account
 # bsd_sessions: Who is logged in now?
-freebsd|file|0|quick||||/var/run/utx.active
+freebsd|file|0|quick|||||/var/run/utx.active
 # bsd_boot_config: What starts at boot, and which kernel modules are loaded?
-freebsd|file|0|quick||||/etc/rc.conf
-freebsd|file|0|quick||||/etc/rc.conf.local
-freebsd|tree|0|quick|2|||/etc/rc.conf.d
-freebsd|tree|0|quick|2|||/usr/local/etc/rc.d
-freebsd|file|0|quick||||/boot/loader.conf
-freebsd|file|0|quick||||/boot/loader.conf.local
-freebsd|tree|0|quick|2|||/boot/loader.conf.d
-freebsd|file|0|quick||||/etc/sysctl.conf
-freebsd|file|0|quick||||/etc/sysctl.conf.local
+freebsd|file|0|quick|||||/etc/rc.conf
+freebsd|file|0|quick|||||/etc/rc.conf.local
+freebsd|tree|0|quick|2||||/etc/rc.conf.d
+freebsd|tree|0|quick|2||||/usr/local/etc/rc.d
+freebsd|file|0|quick|||||/boot/loader.conf
+freebsd|file|0|quick|||||/boot/loader.conf.local
+freebsd|tree|0|quick|2||||/boot/loader.conf.d
+freebsd|file|0|quick|||||/etc/sysctl.conf
+freebsd|file|0|quick|||||/etc/sysctl.conf.local
 # bsd_cron_at: Which jobs are scheduled with cron or at?
-freebsd|tree|1|quick|2|||/var/cron
-freebsd|tree|1|quick|2|||/usr/local/etc/cron.d
-freebsd|tree|1|quick|2|||/var/at/jobs
+freebsd|tree|1|quick|2||||/var/cron
+freebsd|tree|1|quick|2||||/usr/local/etc/cron.d
+freebsd|tree|1|quick|2||||/var/at/jobs
 # bsd_periodic: What runs every day, week and month?
-freebsd|file|0|quick||||/etc/periodic.conf
-freebsd|file|0|quick||||/etc/periodic.conf.local
-freebsd|tree|0|quick|2|||/etc/periodic
-freebsd|tree|0|quick|2|||/usr/local/etc/periodic
+freebsd|file|0|quick|||||/etc/periodic.conf
+freebsd|file|0|quick|||||/etc/periodic.conf.local
+freebsd|tree|0|quick|2||||/etc/periodic
+freebsd|tree|0|quick|2||||/usr/local/etc/periodic
 # bsd_devd: What runs when a device is connected?
-freebsd|file|0|quick||||/etc/devd.conf
-freebsd|tree|0|quick|1|||/etc/devd
-freebsd|tree|0|quick|1|||/usr/local/etc/devd
+freebsd|file|0|quick|||||/etc/devd.conf
+freebsd|tree|0|quick|1||||/etc/devd
+freebsd|tree|0|quick|1||||/usr/local/etc/devd
 # bsd_libmap: Are libraries being replaced by others?
-freebsd|file|0|quick||||/etc/libmap.conf
-freebsd|tree|0|quick|1|||/usr/local/etc/libmap.d
+freebsd|file|0|quick|||||/etc/libmap.conf
+freebsd|tree|0|quick|1||||/usr/local/etc/libmap.d
 # bsd_privileges: Who can become root, from software installed as a package?
-freebsd|file|1|quick||||/usr/local/etc/sudoers
-freebsd|tree|1|quick|1|||/usr/local/etc/sudoers.d
-freebsd|file|1|quick||||/usr/local/etc/doas.conf
+freebsd|file|1|quick|||||/usr/local/etc/sudoers
+freebsd|tree|1|quick|1||||/usr/local/etc/sudoers.d
+freebsd|file|1|quick|||||/usr/local/etc/doas.conf
 # bsd_pam_packages: Has authentication been altered in software installed as a package?
-freebsd|tree|0|quick|1|||/usr/local/etc/pam.d
+freebsd|tree|0|quick|1||||/usr/local/etc/pam.d
 # bsd_firewall_rules: Which rules does the firewall load?
-freebsd|file|0|quick||||/etc/pf.conf
-freebsd|file|0|quick||||/etc/ipfw.rules
-freebsd|file|0|quick||||/etc/ipf.rules
+freebsd|file|0|quick|||||/etc/pf.conf
+freebsd|file|0|quick|||||/etc/ipfw.rules
+freebsd|file|0|quick|||||/etc/ipf.rules
 # bsd_jails: Which jails are defined?
-freebsd|file|0|quick||||/etc/jail.conf
-freebsd|tree|0|quick|1|||/etc/jail.conf.d
+freebsd|file|0|quick|||||/etc/jail.conf
+freebsd|tree|0|quick|1||||/etc/jail.conf.d
 # bsd_shell_files: What runs when each user opens a shell, and what did they type? The shells of FreeBSD.
-freebsd|file|0|quick||||/etc/csh.cshrc
-freebsd|file|0|quick||||/etc/csh.login
-freebsd|file|0|quick||||%user%/.cshrc
-freebsd|file|0|quick||||%user%/.tcshrc
-freebsd|file|0|quick||||%user%/.login
-freebsd|file|0|quick||||%user%/.shrc
-freebsd|file|0|quick||||%user%/.history
+freebsd|file|0|quick|||||/etc/csh.cshrc
+freebsd|file|0|quick|||||/etc/csh.login
+freebsd|file|0|quick|||||%user%/.cshrc
+freebsd|file|0|quick|||||%user%/.tcshrc
+freebsd|file|0|quick|||||%user%/.login
+freebsd|file|0|quick|||||%user%/.shrc
+freebsd|file|0|quick|||||%user%/.history
 EOF_CATALOG
 }
 # <<< artifact catalog
+
+collect_tree() { if [ -n "$_max" ]; then copy_limited "$@"; else copy_tree "$@"; fi; }
 
 # collect_entry <home or nothing> <path> : one catalog line, with its fields in _kind, _depth...
 collect_entry() {
@@ -1010,8 +1083,8 @@ collect_entry() {
     fi
     # shellcheck disable=SC2231  # the pattern is in the catalog's part
     case "$_under" in
-        *'*'*) for f in "$_in"$_under; do copy_tree "$f" "$_depth" "$@"; done ;;
-        *) copy_tree "$_in$_under" "$_depth" "$@" ;;
+        *'*'*) for f in "$_in"$_under; do collect_tree "$f" "$_depth" "$@"; done ;;
+        *) collect_tree "$_in$_under" "$_depth" "$@" ;;
     esac
 }
 
@@ -1045,7 +1118,7 @@ $(passwd_homes)
 EOF_HOMES
 
     # Read through descriptor 3: the commands run in here must not eat the list.
-    while IFS='|' read -r _sys _kind _admin _profs _depth _filter _excl _path <&3; do
+    while IFS='|' read -r _sys _kind _admin _profs _depth _filter _excl _max _path <&3; do
         case "$_sys" in unix|"$OS") ;; *) continue ;; esac
         [ "$_admin" = 0 ] || [ "$IS_ROOT" = 1 ] || continue
         case ",$_profs," in *,quick,*|*",$PROFILE,"*) ;; *) continue ;; esac

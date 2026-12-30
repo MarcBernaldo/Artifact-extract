@@ -36,3 +36,12 @@
   paths: ['%system32%\config\RegBack\']
   attack: [T1112]
   parser: null
+
+- id: win_service_hives
+  question: What did the accounts of services run and open? A program that broke in through one leaves its traces here.
+  kind: hive
+  admin: true
+  history: true
+  paths: ['%services%\NTUSER.DAT']
+  attack: [T1078.003, T1543.003]
+  parser: null

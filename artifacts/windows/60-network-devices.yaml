@@ -26,7 +26,6 @@
 
 - id: win_user_access_logging
   question: Which users and addresses used each role of this server?
-  profiles: [full, ransomware, dc]
   paths: ['%system32%\LogFiles\Sum\']
   attack: [T1021]
   parser: [art_sum]

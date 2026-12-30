@@ -149,6 +149,7 @@ Then check by hand, in `D:\out\extracted`:
 - [ ] `NTUSER.DAT` and `UsrClass.dat` of the signed-in user are there, with their `.LOG1`/`.LOG2`.
 - [ ] Prefetch, Amcache, SRUM, the browser history and the timeline are there and not empty.
 - [ ] `$MFT` is as large as the volume says: compare with `fsutil fsinfo ntfsinfo C:`.
+- [ ] `$Extend/$J` opens in MFTECmd, and its last records are from the minutes before the collection.
 - [ ] `vssadmin list shadows` shows the same copies as before.
 - [ ] Nothing of the collector is left in `%TEMP%`.
 
