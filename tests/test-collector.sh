@@ -1,0 +1,168 @@
+#!/bin/sh
+# Tests for the parts of artifact-extract.sh that decide whether evidence survives.
+# Nothing is collected from this machine: the collector runs with its collection modules
+# replaced by one that copies a synthetic tree. No root needed. The argument is the shell
+# to test with, e.g.:   sh tests/test-collector.sh dash
+#                       sh tests/test-collector.sh "busybox sh"
+
+SH_UNDER_TEST=${1:-sh}
+HERE=$(cd "$(dirname "$0")" && pwd)
+COLLECTOR="$HERE/../artifact-extract.sh"
+T=$(mktemp -d) || exit 1
+trap 'chmod -R u+rwx "$T" 2>/dev/null; rm -rf "$T"' EXIT
+FAILURES=0
+
+check() { # <description> <command...>
+    _d="$1"; shift
+    if "$@"; then echo "  PASS  $_d"; else echo "  FAIL  $_d"; FAILURES=$((FAILURES+1)); fi
+}
+has() { grep -q -- "$2" "$1"; }
+hasnt() { ! grep -q -- "$2" "$1"; }
+eq() { [ "$1" = "$2" ] || { echo "        got '$1', expected '$2'"; return 1; }; }
+json_ok() {
+    command -v python3 >/dev/null 2>&1 || return 0
+    python3 -c 'import json,sys
+for line in open(sys.argv[1],"rb"): json.loads(line.decode("utf-8"))' "$1"
+}
+
+# The collector with $1 as its disk module, written to $2.
+build() {
+    awk -v body="$1" '/^#  Main$/ { print "#"; print "collect_disk() { " body "; }"; print "collect_volatile() { :; }" } { print }' \
+        "$COLLECTOR" > "$2"
+}
+# run <name> [args...] : sets RC, OUT (output folder), D (extracted collection), M (manifest)
+run() {
+    _n="$1"; shift
+    OUT="$T/out-$_n"
+    # shellcheck disable=SC2086  # "busybox sh" is two words
+    $SH_UNDER_TEST "$T/$_n-artifact-extract.sh" --output "$OUT" "$@" > "$T/$_n.log" 2>&1; RC=$?
+    D=''
+    for a in "$OUT"/*.tar.gz; do
+        [ -f "$a" ] && { mkdir -p "$T/x-$_n"; tar xzf "$a" -C "$T/x-$_n"; D=$(echo "$T/x-$_n"/*); ARCHIVE="$a"; }
+    done
+    [ -n "$D" ] || for d in "$OUT"/*/; do D="${d%/}"; done
+    M="$D/collection_manifest.ndjson"
+}
+
+echo "Shell: $SH_UNDER_TEST"
+# --- A tree with everything that can go wrong in it ---------------------------------
+S="$T/src"; mkdir -p "$S/tree/denied" "$S/tree/sub"
+echo content > "$S/regular"
+: > "$S/empty"
+mkfifo "$S/fifo"
+ln -s /dev/null "$S/history"
+ln -s "$S/regular" "$S/link"
+ln -s /dev/zero "$S/endless"
+echo a > "$S/tree/sub/a b.txt"
+echo secret > "$S/tree/denied/x"
+echo accent > "$S/tree/$(printf 'caf\303\251')"
+echo bytes > "$S/tree/$(printf 'bad\377name')"
+echo quote > "$S/tree/q\"uo\\te"
+echo newline > "$S/tree/$(printf 'two\nlines')"
+chmod 000 "$S/tree/denied"
+truncate -s 3G "$S/sparse" 2>/dev/null || dd if=/dev/null of="$S/sparse" bs=1 seek=3221225472 2>/dev/null
+
+echo 'Copying'
+build "for f in regular empty fifo history link endless sparse; do copy_artifact '$S'/\$f; done; copy_tree '$S/tree' 4" "$T/copy-artifact-extract.sh"
+run copy
+R="$D/[root]$S"
+check 'finishes with one archive, folder removed' eq "$(find "$OUT" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" 2
+check 'manifest is valid JSON throughout' json_ok "$M"
+check 'regular file copied' eq "$(cat "$R/regular" 2>/dev/null)" content
+check 'FIFO recorded, not opened' has "$M" 'fifo.*not a regular file'
+check 'link to /dev/null is recorded with its target' has "$M" 'history -> /dev/null'
+check 'link to a device is not read' [ ! -e "$R/endless" ]
+check 'link to a regular file is followed' eq "$(cat "$R/link" 2>/dev/null)" content
+check 'an empty source is not ok' has "$M" '"bytes":0,"sha256":null.*"status":"degraded","message":"the source is empty"'
+check 'a sparse giant is skipped and recorded' has "$M" 'sparse file: 3221225472 bytes'
+check 'names with spaces' [ -f "$R/tree/sub/a b.txt" ]
+check 'UTF-8 names are kept as they are' has "$M" "$(printf 'caf\303\251')"
+check 'an invalid UTF-8 name is still copied' [ -f "$R/tree/$(printf 'bad\377name')" ]
+check 'a name with a line break is not lost silently' has "$M" 'line break'
+if [ "$(id -u)" != 0 ]; then
+    check 'an unreadable folder is recorded' has "$M" 'tree_unreadable'
+fi
+check 'exit code 2 when something is missing' eq "$RC" 2
+check 'no scratch files in the collection' [ ! -e "$D/.work" ]
+
+echo 'Seals and permissions'
+check 'manifest seal' sh -c "cd '$D' && sha256sum -c manifest.sha256 >/dev/null 2>&1"
+check 'archive seal' sh -c "cd '$OUT' && sha256sum -c ./*.sha256 >/dev/null 2>&1"
+# shellcheck disable=SC2012  # the mode of a known file
+check 'the archive is private' eq "$(ls -l "$ARCHIVE" | cut -c1-10)" '-rw-------'
+
+echo 'Environment'
+build 'copy_artifact /nonexistent; printf "%s" "$LD_LIBRARY_PATH$BASH_ENV" > "$OUT_ROOT/env.txt"' "$T/env-artifact-extract.sh"
+LD_LIBRARY_PATH=/tmp/evil; export LD_LIBRARY_PATH
+run env
+unset LD_LIBRARY_PATH
+check 'loader variables are dropped' [ ! -s "$D/env.txt" ]
+check '... and recorded' has "$M" 'LD_LIBRARY_PATH=/tmp/evil'
+
+echo 'Limits'
+build 'STEP_TIMEOUT=1; run_step hang "sleep 60" "$OUT_ROOT/h.txt" disk sleep 60; run_step after echo "$OUT_ROOT/a.txt" disk echo after' "$T/slow-artifact-extract.sh"
+_t0=$(date +%s); run slow; _t1=$(date +%s)
+check 'a hung command is stopped' [ $((_t1 - _t0)) -lt 20 ]
+check '... recorded as such' has "$M" 'stopped after 1s'
+check '... and the run goes on' has "$M" '"action":"after".*"status":"ok"'
+sed 's/^if timeout -k 1 5 true.*/if false; then :/; s/^elif timeout 5 true.*/elif false; then :/' "$T/slow-artifact-extract.sh" > "$T/notimeout-artifact-extract.sh"
+_t0=$(date +%s); run notimeout; _t1=$(date +%s)
+check 'also without timeout(1)' has "$M" 'stopped after 1s'
+check '... in bounded time' [ $((_t1 - _t0)) -lt 20 ]
+check '... and the run goes on' has "$M" '"action":"after".*"status":"ok"'
+build "RESERVE_KB=99999999999; copy_artifact '$S/regular'" "$T/full-artifact-extract.sh"
+run full
+check 'a full destination is refused, not filled' has "$M" 'not enough free space'
+check '... and the folder is kept' [ -d "$OUT" ] && check '... unpacked' [ -z "$(find "$OUT" -name '*.tar.gz')" ]
+DEAD="DEAD_MOUNTS='$S/tree
+'; copy_tree '$S/tree' 3; copy_artifact '$S/tree/sub/a b.txt'; copy_artifact '$S/regular'"
+printf '%s' "$DEAD" > "$T/dead.body"
+awk -v f="$T/dead.body" '/^#  Main$/ { print "#"; print "collect_disk() {"; while ((getline l < f) > 0) print l; print "}" } { print }' "$COLLECTOR" > "$T/dead-artifact-extract.sh"
+run dead
+check 'nothing under a dead mount is touched' hasnt "$M" 'a b.txt'
+check '... the rest is' has "$M" 'src/regular.*"status":"ok"'
+
+echo 'Archive verification'
+# shellcheck disable=SC2016  # expanded by the generated script
+build "copy_artifact '$S/regular'"' ; verify_archive() { _why="tampered"; return 1; }' "$T/bad-artifact-extract.sh"
+run bad
+check 'an unverified archive keeps the folder' eq "$(find "$OUT" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')" 1
+check '... with exit code 2' eq "$RC" 2
+sed -n '/^verify_archive()/,/^}/p' "$COLLECTOR" > "$T/verify.sh"
+cat >> "$T/verify.sh" <<'VERIFY'
+mkdir -p "$1/p/c"; echo one > "$1/p/c/1"; echo two > "$1/p/c/2"
+tar czf "$1/good.tgz" -C "$1/p" c
+tar czf "$1/short.tgz" -C "$1/p" c/1
+head -c 60 "$1/good.tgz" > "$1/cut.tgz"
+verify_archive "$1/good.tgz" "$1/p" c || { echo "good rejected: $_why"; exit 1; }
+verify_archive "$1/short.tgz" "$1/p" c && { echo 'short accepted'; exit 1; }
+verify_archive "$1/cut.tgz" "$1/p" c && { echo 'damaged accepted'; exit 1; }
+exit 0
+VERIFY
+mkdir "$T/v"
+# shellcheck disable=SC2086
+check 'accepts a whole archive, rejects a short or damaged one' $SH_UNDER_TEST "$T/verify.sh" "$T/v"
+
+echo 'Interruption'
+build "copy_artifact '$S/regular'; run_step hang 'sleep 60' \"\$OUT_ROOT/h.txt\" disk sleep 60" "$T/int-artifact-extract.sh"
+OUT="$T/out-int"
+# shellcheck disable=SC2086
+$SH_UNDER_TEST "$T/int-artifact-extract.sh" --output "$OUT" > "$T/int.log" 2>&1 &
+_p=$!
+_n=0; while [ "$_n" -lt 20 ] && ! find "$OUT" -name h.txt 2>/dev/null | grep -q .; do sleep 1; _n=$((_n+1)); done
+_t0=$(date +%s); kill -TERM "$_p"; wait "$_p"; RC=$?; _t1=$(date +%s)
+for d in "$OUT"/*/; do D="${d%/}"; done
+check 'stops at once' [ $((_t1 - _t0)) -lt 10 ]
+check 'records the interruption' has "$D/collection_manifest.ndjson" 'collection_interrupted'
+check 'seals what there is' sh -c "cd '$D' && sha256sum -c manifest.sha256 >/dev/null 2>&1"
+check 'exit code 2' eq "$RC" 2
+
+echo 'Arguments'
+# shellcheck disable=SC2086
+for a in '--profile' '--output' '--profile bogus' '--bogus'; do
+    $SH_UNDER_TEST "$COLLECTOR" $a >/dev/null 2>&1; check "rejects: $a" eq "$?" 64
+done
+
+echo
+[ "$FAILURES" = 0 ] && { echo 'All tests passed'; exit 0; }
+echo "$FAILURES test(s) failed"; exit 1

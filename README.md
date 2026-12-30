@@ -6,8 +6,10 @@ elevated privileges, and produces a self-describing collection with a full chain
 custody. **No installation, no third-party binaries.**
 
 The output layout reproduces the source volume (Windows) and filesystem (Linux) at their
-original paths, so the collection can be ingested by
-[Artifact Engine](https://github.com/MarcBernaldo/Artifact-Engine) without modification.
+original paths, the layout [Artifact Engine](https://github.com/MarcBernaldo/Artifact-Engine)
+parses. Windows collections are recognised as they are; **Linux collections are not detected
+yet**, and neither the Windows nor most of the Linux live captures have a parser. That is the
+next milestone.
 
 > Status: **triage collector**. Locked files (registry hives + transaction logs, Amcache,
 > SRUM, NTUSER/UsrClass, browser history, timeline, WMI repository) and the NTFS metafiles
@@ -42,7 +44,7 @@ sh artifact-extract.sh --all --profile full --output /mnt/collections
 | `-Volatile`    | `--volatile`  | live captures (processes, network, sessions)  | `volatile/` · `live_response/` |
 | `-Memory`      | `--memory`    | memory image *(stub in v1)*                    | `memory/`         |
 | `-All`         | `--all`       | disk + volatile + memory                      | all               |
-| `-Profile q\|f`| `--profile`   | collection depth: `quick` (default) or `full` | —                 |
+| `-Profile quick\|full`| `--profile`   | collection depth: `quick` (default) or `full` | —                 |
 | `-Output <p>`  | `--output <p>`| destination root (default: `result/` beside the script) | —       |
 | `-KeepFolder`  | `--keep-folder`| keep the uncompressed folder next to the archive | —              |
 | `-Vss`         | *(Windows only)* | also collect the key forensic set from every existing shadow copy | `VSS1/`, `VSS2/`… |
@@ -56,11 +58,28 @@ folder is removed (pass `-KeepFolder` / `--keep-folder` to retain it). The desti
 defaults to a **`result/` folder next to the script**, so the collection lands with the tool
 wherever it was copied to:
 
-- **Windows** → `<host>_windows_<UTC>.zip` (built with native `tar.exe`, fallback `Compress-Archive`)
-- **Linux** → `<host>_linux_<UTC>.tar.gz` (built with `tar czf`, fallback `tar | gzip` for busybox)
+- **Windows** → `<host>_windows_<UTC>.zip` (built with .NET; file times inside a zip are local
+  and rounded to 2 s, so take them from `$MFT`)
+- **Linux** → `<host>_linux_<UTC>.tar.gz` (built with `tar | gzip`)
 
 Each archive is accompanied by a `<archive>.sha256` — the outer seal of the chain of
-custody. If compression fails, the uncompressed folder is kept and the failure is logged.
+custody. **Copy that hash off the host**: a seal that only exists next to the file it seals
+proves nothing to anyone who could have replaced both.
+
+The archive is read back and compared with the collection before the working folder is
+deleted. If it does not match, cannot be written, or there is not enough free space for it,
+the folder is kept and the exit code says so. Output is restricted to root on Linux, and to
+Administrators and SYSTEM on Windows (plus the operator when not elevated).
+
+### Exit codes
+
+| Code | Meaning |
+|------|---------|
+| `0`  | Completed; no step failed |
+| `1`  | Could not start (destination not writable) |
+| `2`  | Completed with gaps, interrupted, or run without elevation — read the manifest |
+| `3`  | Windows only: PowerShell is in a restricted language mode; nothing was collected |
+| `64` | Linux only: wrong usage |
 
 ## Output layout
 
@@ -92,28 +111,48 @@ the log. All timestamps are **UTC ISO-8601**; the local offset is recorded once 
 
 | Field         | Meaning                                                      |
 |---------------|-------------------------------------------------------------|
-| `ts_utc`      | Action start, UTC ISO-8601                                   |
+| `ts_utc`      | When the entry was written (end of the action), UTC ISO-8601 |
 | `action`      | Stable step identifier                                       |
 | `command`     | Exact command / operation performed                         |
 | `target`      | Output path, relative to the collection root                |
 | `category`    | `disk` \| `volatile` \| `memory` \| `meta`                  |
 | `exit_code`   | Process exit code (or `null` for internal steps)            |
 | `bytes`       | Size of the produced artifact                               |
-| `sha256`      | SHA-256 of the produced artifact                            |
+| `sha256`      | SHA-256 of the produced artifact, `null` if there is none   |
 | `duration_ms` | Wall-clock duration                                         |
 | `status`      | `ok` \| `error` \| `skipped` \| `degraded`                  |
-| `message`     | Present when status ≠ `ok`                                  |
+| `message`     | Reason, when status ≠ `ok`; details otherwise                |
 
 ## Design principles
 
 - **Native only.** Windows uses PowerShell 5.1 built-ins (`reg save`, `wevtutil`,
-  `Get-CimInstance`, `Get-FileHash`, `tar.exe`). Linux uses POSIX `sh` + coreutils/procfs
-  with fallback chains (`ss`→`netstat`, `ip`→`ifconfig`, `sha256sum`→`shasum`).
-- **Never mutates the source.** Writes only under the output root.
+  `Get-CimInstance`, `Get-FileHash`). Linux uses POSIX `sh` + coreutils/procfs
+  with fallback chains (`ss`→`netstat`, `ip`→`ifconfig`, `sha256sum`→`shasum`→`openssl`).
+- **Minimal footprint, stated plainly.** See below for what running it changes.
+- **Nothing is lost silently.** A file or folder that exists but could not be read, was
+  skipped or was cut short has its own line in the manifest.
 - **Graceful degradation.** Without admin/root the collector gathers what it can and marks
   the rest `degraded` in the manifest — it never aborts.
-- **Idempotent, chain-of-custody first.** Every artifact is hashed on capture; the final
+- **Chain-of-custody first.** Every artifact is hashed on capture; the final
   `manifest.sha256` seals the manifest.
+
+## What it changes on the host
+
+Files are written only under the output root, but a live collection is never free of traces:
+
+- The default output is beside the script. On the system disk that overwrites unallocated
+  space, where deleted evidence lives. Prefer `-Output` / `--output` on external media.
+- Windows, elevated: a shadow copy of `C:` is created and removed, which starts the VSS
+  service and may make Windows discard the oldest existing shadow copy; a temporary link is
+  created in `%TEMP%`.
+- Both: running programs leaves its own execution traces, and reading files may update their
+  access times.
+- On a host with a rootkit, the native tools this relies on can be made to lie. Take memory
+  or a disk image as well when that is a possibility.
+
+Every external command has a time limit. On Linux, network mounts that do not answer are
+skipped, sparse giants such as `lastlog` are not read, and the `quick` profile keeps the
+newest 1 GB of the systemd journal; each of those is recorded in the manifest.
 
 ## Integrity & EDR allowlisting
 
@@ -139,6 +178,19 @@ chain-of-custody verification after the fact.
 > will not match an allowlist entry.
 
 ## Tests
+
+The suites run without elevation and collect nothing from the machine:
+
+```powershell
+powershell -File tests\Test-Collector.ps1
+```
+```sh
+sh tests/test-collector.sh dash
+```
+
+They cover what decides whether evidence survives: unreadable folders, hidden and non-Latin
+file names, FIFOs and devices, hung commands, a full disk, archive verification, sealing and
+interruption. CI runs them on both PowerShell editions and on dash, bash and busybox.
 
 The raw NTFS reader is the one component that cannot be checked by reading its output, so
 it has a regression test that runs against a synthetic volume image — no elevation, no
@@ -190,4 +242,4 @@ shadow copy service state — before any collection is attempted.
 
 ## License
 
-PolyForm Noncommercial License 1.0.0 (source-available, non-commercial).
+[PolyForm Noncommercial License 1.0.0](LICENSE) (source-available, non-commercial).

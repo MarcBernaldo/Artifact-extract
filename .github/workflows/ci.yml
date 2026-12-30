@@ -1,0 +1,59 @@
+name: ci
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  hashes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Published hashes match the scripts
+        run: sha256sum -c SHA256SUMS
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y busybox shellcheck
+      - run: shellcheck artifact-extract.sh tests/test-collector.sh
+      - run: sh tests/test-collector.sh dash
+      - run: sh tests/test-collector.sh "bash --posix"
+      - run: sh tests/test-collector.sh "busybox sh"
+      - name: Appliance userland (busybox tar, find, timeout)
+        run: docker run --rm -v "$PWD:/w:ro" alpine sh /w/tests/test-collector.sh sh
+      - name: Real collection as root
+        run: |
+          rc=0; sudo sh artifact-extract.sh --all --output /tmp/out || rc=$?
+          [ "$rc" = 0 ] || [ "$rc" = 2 ]
+          sudo chown -R "$USER" /tmp/out
+          cd /tmp/out && sha256sum -c ./*.sha256
+          tar xzf ./*.tar.gz && cd ./*_linux_*/ && sha256sum -c manifest.sha256
+          python3 -c 'import json; [json.loads(l) for l in open("collection_manifest.ndjson", encoding="utf-8")]; json.load(open("metadata.json"))'
+          test -s "[root]/etc/shadow"
+
+  windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [powershell, pwsh]
+    steps:
+      - uses: actions/checkout@v4
+      - name: NTFS reader
+        shell: cmd
+        run: ${{ matrix.engine }} -NoProfile -ExecutionPolicy Bypass -File tests\Test-NtfsReader.ps1
+      - name: Collector
+        shell: cmd
+        run: ${{ matrix.engine }} -NoProfile -ExecutionPolicy Bypass -File tests\Test-Collector.ps1
+      - name: PSScriptAnalyzer (errors)
+        if: matrix.engine == 'pwsh'
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+          $found = Invoke-ScriptAnalyzer -Path . -Recurse -Severity Error
+          $found | Format-Table -AutoSize
+          if ($found) { exit 1 }

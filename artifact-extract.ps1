@@ -23,7 +23,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$script:CollectorVersion = '0.1.0'
+$script:CollectorVersion = '0.2.0'
 
 if ($Help) {
     @"
@@ -43,8 +43,21 @@ Usage: .\artifact-extract.ps1 [-Disk] [-Volatile] [-Memory] [-All]
 
 Output is packed into <host>_windows_<UTC>.zip (+ .sha256) in the destination root,
 which defaults to a 'result' folder next to this script.
+
+Exit codes: 0 completed, 1 could not start, 2 completed with gaps (see the manifest),
+            3 PowerShell is in a restricted language mode.
 "@ | Write-Host
     return
+}
+
+# Under an application control policy an unapproved script runs in Constrained Language
+# Mode, where the .NET calls this collector is built on are refused. Nothing below could
+# work, so say what is wrong instead of dying on an obscure error with no output at all.
+if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
+    Write-Host "Artifact-extract cannot run: PowerShell is in $($ExecutionContext.SessionState.LanguageMode) mode."
+    Write-Host 'An application control policy (WDAC / AppLocker) is restricting this script.'
+    Write-Host 'Allow the script by hash (see SHA256SUMS) or by signature and run it again. Nothing was collected.'
+    exit 3
 }
 
 # --- Category resolution (default = disk only; categories are additive) -------------
@@ -64,7 +77,11 @@ $identity          = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal         = New-Object Security.Principal.WindowsPrincipal($identity)
 $script:IsElevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
-# Most of the collection shells out to built-in tools (reg, wevtutil, esentutl, tar).
+# A damaged WMI service hangs a query rather than failing it, so every one gets a limit.
+$PSDefaultParameterValues['Get-CimInstance:OperationTimeoutSec'] = 120
+$PSDefaultParameterValues['Invoke-CimMethod:OperationTimeoutSec'] = 300
+
+# Most of the collection shells out to built-in tools (reg, wevtutil, esentutl).
 # A packaged/sandboxed host (e.g. the Microsoft Store build of PowerShell) blocks that,
 # which would silently reduce the collection to file copies only - so probe it up front.
 $script:CanRunNative = $false
@@ -83,13 +100,29 @@ if (-not $Output) {
     $Output = Join-Path $base 'result'
 }
 $outRoot = [System.IO.Path]::GetFullPath((Join-Path $Output ("{0}_windows_{1}" -f $hostName, $stamp)))
-New-Item -ItemType Directory -Path $outRoot -Force | Out-Null
+try {
+    New-Item -ItemType Directory -Path $Output -Force | Out-Null
+    # No -Force for the leaf: it would accept a folder somebody else put there first, and
+    # write the collection into something whose contents and permissions are not ours.
+    New-Item -ItemType Directory -Path $outRoot | Out-Null
+}
+catch {
+    Write-Host "Cannot create $outRoot : $($_.Exception.Message)"
+    exit 1
+}
 
 $script:ManifestPath = Join-Path $outRoot 'collection_manifest.ndjson'
 $script:LogPath      = Join-Path $outRoot 'collection.log'
 $script:Utf8NoBom    = New-Object System.Text.UTF8Encoding($false)
 $script:Counters     = [ordered]@{ ok = 0; error = 0; skipped = 0; degraded = 0; bytes = 0 }
 $script:FinalArtifact = $outRoot
+$script:Incomplete   = $false      # something other than a single step fell short
+$script:NativeError  = ''          # stderr of the last native tool, for the manifest
+$script:AclSupported = $true
+$script:FreeReserve  = 512MB       # never fill the destination volume to the last byte
+# relative path -> SHA-256 at capture time; the archive is checked against it before the
+# working folder is deleted.
+$script:Hashes = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
 
 # --- Logging helpers ----------------------------------------------------------------
 function Write-Log {
@@ -97,7 +130,7 @@ function Write-Log {
     $line = '{0} [{1}] {2}' -f (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'), $Level, $Message
     # Tolerate a missing log dir (e.g. after the working folder is packed and removed).
     try { [System.IO.File]::AppendAllText($script:LogPath, $line + "`n", $script:Utf8NoBom) } catch { }
-    Write-Host $line
+    try { Write-Host $line } catch { }
 }
 
 function Write-Manifest {
@@ -124,7 +157,7 @@ function Write-Manifest {
         category    = $Category
         exit_code   = $ExitCode
         bytes       = $Bytes
-        sha256      = $Sha256
+        sha256      = if ($Sha256) { $Sha256 } else { $null }
         duration_ms = $DurationMs
         status      = $Status
     }
@@ -138,6 +171,134 @@ function Write-Manifest {
     catch { Write-Log "  manifest write failed for '$Action': $($_.Exception.Message)" 'WARN' }
     if ($script:Counters.Contains($Status)) { $script:Counters[$Status]++ }
     $script:Counters.bytes += $Bytes
+    if ($rel -and $Sha256) { $script:Hashes[$rel] = $Sha256 }
+}
+
+# --- Native tools -------------------------------------------------------------------
+# Every external program goes through Invoke-Native. Redirecting stderr with 2>&1 under a
+# Stop preference makes Windows PowerShell throw on the first line a tool writes there,
+# and it may kill the tool before it finishes: the same command could then be recorded
+# with its real exit code or with -1 depending on timing. Here stderr is only text, the
+# exit code decides, and nothing can hang the collection.
+
+# Quote one argument the way the Microsoft C runtime parses a command line.
+function ConvertTo-NativeArgument {
+    param([string]$Value)
+    if ($Value -ne '' -and $Value -notmatch '[\s"]') { return $Value }
+    $escaped = [regex]::Replace($Value, '(\\*)"', '$1$1\"')
+    $escaped = [regex]::Replace($escaped, '(\\+)$', '$1$1')
+    return '"' + $escaped + '"'
+}
+
+# System32 first: a bare name would also be looked up in the current directory.
+function Resolve-NativeTool {
+    param([string]$Name)
+    $path = Join-Path ([Environment]::SystemDirectory) $Name
+    if ([System.IO.File]::Exists($path)) { return $path }
+    $cmd = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd) { return $cmd.Source }
+    throw "$Name not found on this system"
+}
+
+function Invoke-Native {
+    param(
+        [Parameter(Mandatory)][string]$Exe,
+        [string[]]$Arguments = @(),
+        [int]$TimeoutSec = 300,
+        # For tools where a non-zero exit is a normal answer (an absent registry key).
+        [switch]$IgnoreExitCode
+    )
+    $global:LASTEXITCODE = $null
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = Resolve-NativeTool $Exe
+    $psi.Arguments = (@($Arguments | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' ')
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    try {
+        # Both pipes are drained at once; reading them in turn deadlocks when one fills.
+        $out = $p.StandardOutput.ReadToEndAsync()
+        $err = $p.StandardError.ReadToEndAsync()
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        # Short waits, so that Ctrl+C is honoured while a tool runs.
+        while (-not $p.WaitForExit(200)) {
+            if ($sw.Elapsed.TotalSeconds -ge $TimeoutSec) { throw "$Exe timed out after ${TimeoutSec}s and was stopped" }
+        }
+        # A child that inherited the pipes can hold them open after the tool is gone.
+        [void][System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($out, $err), 5000)
+        $stdout = if ($out.IsCompleted) { $out.Result } else { '' }
+        $stderr = if ($err.IsCompleted) { $err.Result } else { '' }
+        $script:NativeError = (@($stderr -split '\r?\n' | Where-Object { $_.Trim() }) | Select-Object -First 1)
+        $global:LASTEXITCODE = if ($IgnoreExitCode) { 0 } else { $p.ExitCode }
+        return [pscustomobject]@{ ExitCode = $p.ExitCode; StdOut = $stdout; StdErr = $stderr }
+    }
+    finally {
+        try { if (-not $p.HasExited) { $p.Kill() } } catch { }
+        $p.Dispose()
+    }
+}
+
+# Capture a tool's output, diagnostics included, into a text file.
+function Save-NativeOutput {
+    param([string]$Path, [string]$Exe, [string[]]$Arguments = @(), [switch]$Append,
+        [switch]$IgnoreExitCode, [int]$TimeoutSec = 300)
+    $r = Invoke-Native -Exe $Exe -Arguments $Arguments -TimeoutSec $TimeoutSec -IgnoreExitCode:$IgnoreExitCode
+    ($r.StdOut + $r.StdErr) | Out-File -FilePath $Path -Append:$Append -Encoding UTF8
+}
+
+# --- Destination: free space and permissions ----------------------------------------
+# $null when it cannot be told (a network share), in which case nothing is refused.
+function Get-FreeBytes {
+    try { return ([System.IO.DriveInfo](Split-Path -Qualifier $outRoot)).AvailableFreeSpace }
+    catch { return $null }
+}
+
+function Assert-FreeSpace {
+    param([long]$Bytes = 0)
+    $free = Get-FreeBytes
+    if ($null -ne $free -and $free -lt ($Bytes + $script:FreeReserve)) {
+        throw ("not enough free space at the destination: {0:N0} MB needed, {1:N0} MB free ({2:N0} MB kept in reserve)" -f `
+            ($Bytes / 1MB), ($free / 1MB), ($script:FreeReserve / 1MB))
+    }
+}
+
+# The collection holds SAM, SECURITY and every user's hive, so it must not inherit the
+# permissions of whatever folder it lands in. Administrators and SYSTEM only, plus the
+# operator when not elevated (who could not read the result otherwise).
+function Protect-OutputPath {
+    param([string]$Path)
+    if (-not $script:AclSupported) { return }
+    try {
+        if ([System.IO.Directory]::Exists($Path)) {
+            $acl = New-Object System.Security.AccessControl.DirectorySecurity
+            $inherit = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+        }
+        else {
+            $acl = New-Object System.Security.AccessControl.FileSecurity
+            $inherit = [System.Security.AccessControl.InheritanceFlags]::None
+        }
+        $acl.SetAccessRuleProtection($true, $false)
+        $sids = @('S-1-5-18', 'S-1-5-32-544')
+        if (-not $script:IsElevated) { $sids += $identity.User.Value }
+        foreach ($sid in $sids) {
+            $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+                        (New-Object System.Security.Principal.SecurityIdentifier($sid)),
+                        [System.Security.AccessControl.FileSystemRights]::FullControl, $inherit,
+                        [System.Security.AccessControl.PropagationFlags]::None,
+                        [System.Security.AccessControl.AccessControlType]::Allow)))
+        }
+        Set-Acl -LiteralPath $Path -AclObject $acl
+    }
+    catch {
+        # FAT/exFAT media and some shares have no permissions to set.
+        $script:AclSupported = $false
+        Write-Log "  output permissions could not be restricted: $($_.Exception.Message)" 'WARN'
+        Write-Manifest -Action 'output_acl' -Command 'restrict output permissions' -Target $null -Category 'meta' `
+            -ExitCode $null -Bytes 0 -Sha256 $null -DurationMs 0 -Status 'degraded' `
+            -Message "output is readable by anyone with access to the destination: $($_.Exception.Message)"
+    }
 }
 
 # Run a step that is expected to produce $Target, hash it, and record the manifest line.
@@ -159,6 +320,8 @@ function Invoke-Step {
     $status = 'ok'; $message = $null; $exit = $null
     try {
         $global:LASTEXITCODE = 0
+        $script:NativeError = ''
+        if ($Category -eq 'disk') { Assert-FreeSpace }
         & $Script | Out-Null
         if ($LASTEXITCODE -is [int]) { $exit = $LASTEXITCODE }
         if ($exit -and $exit -ne 0) {
@@ -169,20 +332,16 @@ function Invoke-Step {
                 # Without elevation, a privileged step failing is expected degradation, not an error.
                 $status = if ($script:IsElevated) { 'error' } else { 'degraded' }
                 $message = "exit code $exit"
+                if ($script:NativeError) { $message += ": $script:NativeError" }
             }
         }
     }
     catch {
-        if ($LASTEXITCODE -is [int]) { $exit = $LASTEXITCODE }
-        if ($null -ne $exit -and $BenignExitCodes -contains $exit) {
-            # Windows PowerShell turns native stderr into a terminating error, so an
-            # expected failure arrives here rather than through the exit-code branch.
-            $status = 'degraded'; $message = "exit code $exit (expected; handled by fallback)"
-        }
-        else {
-            $status = if ($script:IsElevated) { 'error' } else { 'degraded' }
-            $message = $_.Exception.Message
-        }
+        # A native tool never lands here with its exit code: it has none if it could not
+        # start or was stopped, so a zero would only be the initial value.
+        if ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { $exit = $LASTEXITCODE }
+        $status = if ($script:IsElevated) { 'error' } else { 'degraded' }
+        $message = $_.Exception.Message
     }
     $sw.Stop()
 
@@ -222,9 +381,7 @@ function Invoke-Step {
 function Test-BuiltinTool {
     param([string]$Exe, [string[]]$ProbeArgs, [string]$Purpose)
     try {
-        $global:LASTEXITCODE = 0
-        & $Exe @ProbeArgs 2>&1 | Out-Null
-        if ($LASTEXITCODE -eq 0) { return $true }
+        if ((Invoke-Native -Exe $Exe -Arguments $ProbeArgs -TimeoutSec 60).ExitCode -eq 0) { return $true }
     }
     catch { }
     Write-Log "  $Exe cannot be run here - $Purpose" 'WARN'
@@ -234,27 +391,75 @@ function Test-BuiltinTool {
     return $false
 }
 
+# Record something that exists but could not be read. "Not there" and "could not look"
+# are different findings, and only the first one may pass without a trace.
+function Write-Unreadable {
+    param([string]$Path, [string]$Reason)
+    $status = if ($script:IsElevated) { 'error' } else { 'degraded' }
+    Write-Manifest -Action 'source_unreadable' -Command "read $Path" -Target $null -Category 'disk' `
+        -ExitCode $null -Bytes 0 -Sha256 $null -DurationMs 0 -Status $status -Message $Reason
+    Write-Log "  cannot read $Path : $Reason" 'WARN'
+}
+
+function Test-SourceFile {
+    param([string]$Path)
+    try { return -not ([System.IO.File]::GetAttributes($Path) -band [System.IO.FileAttributes]::Directory) }
+    catch [System.IO.FileNotFoundException] { return $false }
+    catch [System.IO.DirectoryNotFoundException] { return $false }
+    catch { Write-Unreadable -Path $Path -Reason $_.Exception.InnerException.Message; return $false }
+}
+
+# Every file under a directory. The walk is done one directory at a time because the
+# built-in recursive enumeration throws at the first one it cannot open and discards the
+# rest. Junctions are not followed: they lead out of the tree (or out of the snapshot).
+function Get-TreeFiles {
+    param([string]$Root, [string]$Pattern = '*')
+    if (-not [System.IO.Directory]::Exists($Root)) { return }
+    $pending = New-Object 'System.Collections.Generic.Stack[string]'
+    $pending.Push($Root)
+    while ($pending.Count -gt 0) {
+        $dir = $pending.Pop()
+        $files = @(); $subdirs = @()
+        try {
+            $files = [System.IO.Directory]::GetFiles($dir, $Pattern)
+            $subdirs = [System.IO.Directory]::GetDirectories($dir)
+        }
+        catch { Write-Unreadable -Path $dir -Reason $_.Exception.InnerException.Message }
+        foreach ($sub in $subdirs) {
+            $isLink = $false
+            try { $isLink = [bool]([System.IO.File]::GetAttributes($sub) -band [System.IO.FileAttributes]::ReparsePoint) } catch { }
+            if ($isLink) {
+                Write-Manifest -Action 'link_not_followed' -Command "enumerate $sub" -Target $null -Category 'disk' `
+                    -ExitCode $null -Bytes 0 -Sha256 $null -DurationMs 0 -Status 'skipped' -Message 'junction or symbolic link'
+            }
+            else { $pending.Push($sub) }
+        }
+        $files
+    }
+}
+
+function Copy-SourceFile {
+    param([string]$Source, [string]$Target)
+    Assert-FreeSpace -Bytes (New-Object System.IO.FileInfo($Source)).Length
+    [System.IO.File]::Copy($Source, $Target, $true)
+}
+
 # Copy one source file into the C\ tree, preserving its path (C:\x -> <root>\C\x).
 function Add-DiskFile {
     param([Parameter(Mandatory)][string]$Source, [string]$Action = 'file_copy')
     if ($Source -notmatch '^[A-Za-z]:\\') { return }
-    # Some artifact paths are ACL'd to SYSTEM alone, where Test-Path itself errors out;
-    # under the script's Stop preference that would abort the module, not skip the path.
-    if (-not (Test-Path -LiteralPath $Source -PathType Leaf -ErrorAction SilentlyContinue)) { return }
+    if (-not (Test-SourceFile $Source)) { return }
     $drive = $Source.Substring(0, 1).ToUpper()
     $target = Join-Path $outRoot ($drive + $Source.Substring(2))
     Invoke-Step -Action $Action -Category 'disk' -Command ("copy `"$Source`"") -Target $target `
-        -Script { Copy-Item -LiteralPath $Source -Destination $target -Force }
+        -Script { Copy-SourceFile -Source $Source -Target $target }
 }
 
 # Copy every file under a directory tree into the C\ tree. A filter keeps the collection
 # to the artifact itself where the surrounding tree is large (deleted-file indexes, logs).
 function Add-DiskTree {
     param([Parameter(Mandatory)][string]$Root, [string]$Filter = '*')
-    if (-not (Test-Path -LiteralPath $Root -ErrorAction SilentlyContinue)) { return }
-    Get-ChildItem -LiteralPath $Root -Filter $Filter -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object {
-        Add-DiskFile -Source $_.FullName
-    }
+    foreach ($file in (Get-TreeFiles -Root $Root -Pattern $Filter)) { Add-DiskFile -Source $file }
 }
 
 # --- Locked-file acquisition (elevated only) ----------------------------------------
@@ -309,28 +514,22 @@ function Copy-ShadowPath {
     param([string]$Src, [string]$Rel)
     $target = Join-Path $outRoot (Join-Path 'C' $Rel)
     Invoke-Step -Action 'vss_copy' -Category 'disk' -Command "vss copy C:\$Rel" -Target $target `
-        -Script { [System.IO.File]::Copy($Src, $target, $true) }
+        -Script { Copy-SourceFile -Source $Src -Target $target }
 }
 
 function Add-ShadowFile {
     param($Snap, [string]$Rel)
     $src = $Snap.Root.TrimEnd('\') + '\' + $Rel
-    if (-not [System.IO.File]::Exists($src)) { return }
+    if (-not (Test-SourceFile $src)) { return }
     # Never overwrite something already collected (e.g. a hive saved by reg save).
     if (Test-Path -LiteralPath (Join-Path $outRoot (Join-Path 'C' $Rel)) -ErrorAction SilentlyContinue) { return }
     Copy-ShadowPath -Src $src -Rel $Rel
 }
 
-function Get-ShadowFiles {
-    param([string]$Dir, [string]$Pattern = '*')
-    try { return @([System.IO.Directory]::EnumerateFiles($Dir, $Pattern, [System.IO.SearchOption]::AllDirectories)) }
-    catch { return @() }
-}
-
 function Add-ShadowTree {
     param($Snap, [string]$RelRoot, [string]$Pattern = '*')
     $base = $Snap.Root.TrimEnd('\')
-    foreach ($src in (Get-ShadowFiles -Dir ($base + '\' + $RelRoot) -Pattern $Pattern)) {
+    foreach ($src in (Get-TreeFiles -Root ($base + '\' + $RelRoot) -Pattern $Pattern)) {
         Copy-ShadowPath -Src $src -Rel $src.Substring($base.Length + 1)
     }
 }
@@ -339,10 +538,10 @@ function Add-ShadowTree {
 function Copy-LockedEsentutl {
     param([string]$Rel)
     $src = 'C:\' + $Rel
-    if (-not [System.IO.File]::Exists($src)) { return }
+    if (-not (Test-SourceFile $src)) { return }
     $target = Join-Path $outRoot (Join-Path 'C' $Rel)
     Invoke-Step -Action 'esentutl_copy' -Category 'disk' -Command "esentutl /y /vss `"$src`" /d `"$target`"" `
-        -Target $target -Script { esentutl /y /vss $src /d $target 2>&1 | Out-Null }
+        -Target $target -Script { Invoke-Native -Exe 'esentutl.exe' -Arguments '/y', '/vss', $src, '/d', $target -TimeoutSec 900 }
 }
 
 # --- Raw NTFS metafile extraction ($MFT, $LogFile) ----------------------------------
@@ -565,7 +764,7 @@ function Mount-ShadowDevice {
     }
     catch { }
     try {
-        cmd /c mklink /d "$link" $Device\ 2>&1 | Out-Null
+        $null = Invoke-Native -Exe 'cmd.exe' -Arguments '/c', 'mklink', '/d', $link, ($Device + '\') -TimeoutSec 60
         if (Test-Path -LiteralPath $link) { return $link }
     }
     catch { }
@@ -577,33 +776,35 @@ function Dismount-ShadowDevice {
     if (-not $Link) { return }
     # Remove only the link, never follow it into the snapshot.
     try { [System.IO.Directory]::Delete($Link); return } catch { }
-    try { if (Test-Path -LiteralPath $Link) { cmd /c rmdir "$Link" 2>&1 | Out-Null } } catch { }
+    try { if (Test-Path -LiteralPath $Link) { $null = Invoke-Native -Exe 'cmd.exe' -Arguments '/c', 'rmdir', $Link -TimeoutSec 60 } } catch { }
 }
 
 function Get-ShadowDirs {
     param([string]$Dir)
-    try { return @([System.IO.Directory]::EnumerateDirectories($Dir)) } catch { return @() }
+    if (-not [System.IO.Directory]::Exists($Dir)) { return @() }
+    try { return @([System.IO.Directory]::GetDirectories($Dir)) }
+    catch { Write-Unreadable -Path $Dir -Reason $_.Exception.InnerException.Message; return @() }
 }
 
 # Copy out of a shadow copy into a VSS<N>\ folder (mirrors the volume root, KAPE-style).
 function Add-VssFile {
     param([string]$Root, [string]$Prefix, [string]$Rel)
     $src = $Root.TrimEnd('\') + '\' + $Rel
-    if (-not [System.IO.File]::Exists($src)) { return }
+    if (-not (Test-SourceFile $src)) { return }
     $target = Join-Path $outRoot (Join-Path $Prefix $Rel)
     Invoke-Step -Action 'vss_historical' -Category 'disk' -Command "$Prefix copy $Rel" -Target $target `
-        -Script { [System.IO.File]::Copy($src, $target, $true) }
+        -Script { Copy-SourceFile -Source $src -Target $target }
 }
 
 function Add-VssTree {
     param([string]$Root, [string]$Prefix, [string]$RelRoot, [string]$Pattern = '*')
     $base = $Root.TrimEnd('\')
-    foreach ($s in (Get-ShadowFiles -Dir ($base + '\' + $RelRoot) -Pattern $Pattern)) {
+    foreach ($s in (Get-TreeFiles -Root ($base + '\' + $RelRoot) -Pattern $Pattern)) {
         $src = $s
         $target = Join-Path $outRoot (Join-Path $Prefix $src.Substring($base.Length + 1))
         Invoke-Step -Action 'vss_historical' -Category 'disk' `
             -Command "$Prefix copy $($src.Substring($base.Length + 1))" -Target $target `
-            -Script { [System.IO.File]::Copy($src, $target, $true) }
+            -Script { Copy-SourceFile -Source $src -Target $target }
     }
 }
 
@@ -659,10 +860,10 @@ function Save-LoadedUserHives {
             $name = Split-Path -Leaf $_.LocalPath
             $t1 = Join-Path $outRoot "C\Users\$name\NTUSER.DAT"
             Invoke-Step -Action 'registry_save' -Category 'disk' -Command "reg save HKU\$sid" -Target $t1 `
-                -Script { reg save "HKU\$sid" $t1 /y 2>&1 | Out-Null }
+                -Script { Invoke-Native -Exe 'reg.exe' -Arguments 'save', "HKU\$sid", $t1, '/y' }
             $t2 = Join-Path $outRoot "C\Users\$name\AppData\Local\Microsoft\Windows\UsrClass.dat"
             Invoke-Step -Action 'registry_save' -Category 'disk' -Command "reg save HKU\${sid}_Classes" -Target $t2 `
-                -Script { reg save "HKU\${sid}_Classes" $t2 /y 2>&1 | Out-Null }
+                -Script { Invoke-Native -Exe 'reg.exe' -Arguments 'save', "HKU\${sid}_Classes", $t2, '/y' }
         }
 }
 
@@ -680,7 +881,7 @@ function Collect-Disk {
             $target = Join-Path $sys32 ('config\{0}' -f $h.Key)
             Invoke-Step -Action 'registry_save' -Category 'disk' `
                 -Command ("reg save {0} `"{1}`" /y" -f $h.Value, $target) -Target $target `
-                -Script { reg save $h.Value $target /y 2>&1 | Out-Null }
+                -Script { Invoke-Native -Exe 'reg.exe' -Arguments 'save', $h.Value, $target, '/y' }
         }
     }
 
@@ -693,15 +894,15 @@ function Collect-Disk {
     if (Test-Path -LiteralPath $logDir -ErrorAction SilentlyContinue) {
         $wevtUsable = Test-BuiltinTool -Exe 'wevtutil.exe' -ProbeArgs @('gl', 'Application') `
             -Purpose 'event logs will be copied directly instead of exported'
-        Get-ChildItem -LiteralPath $logDir -Filter '*.evtx' -Force -ErrorAction SilentlyContinue | ForEach-Object {
-            $file = $_
+        foreach ($path in (Get-TreeFiles -Root $logDir -Pattern '*.evtx')) {
+            $file = New-Object System.IO.FileInfo($path)
             $channel = $file.BaseName -replace '%4', '/'
             $target = Join-Path $sys32 ('winevt\Logs\{0}' -f $file.Name)
             # 15007 = channel not registered (archived log); the copy below picks those up.
             if ($wevtUsable) {
                 Invoke-Step -Action 'eventlog_export' -Category 'disk' -BenignExitCodes 15007 `
                     -Command ("wevtutil epl `"{0}`" `"{1}`"" -f $channel, $target) -Target $target `
-                    -Script { wevtutil epl $channel $target 2>&1 | Out-Null }
+                    -Script { Invoke-Native -Exe 'wevtutil.exe' -Arguments 'epl', $channel, $target -TimeoutSec 900 }
             }
             if (-not (Test-Path -LiteralPath $target -ErrorAction SilentlyContinue)) {
                 # Only worth copying if the file is actually readable (archived/unregistered
@@ -713,20 +914,14 @@ function Collect-Disk {
                 }
                 catch { }
                 if ($readable) { Add-DiskFile -Source $file.FullName -Action 'eventlog_copy' }
+                elseif (-not $wevtUsable) { Write-Unreadable -Path $file.FullName -Reason 'log is locked and wevtutil cannot run here' }
             }
         }
     }
 
     # Prefetch (readable copies; requires admin to enumerate)
-    $pfDir = 'C:\Windows\Prefetch'
-    if (Test-Path -LiteralPath $pfDir -ErrorAction SilentlyContinue) {
-        Get-ChildItem -Path $pfDir -Filter '*.pf' -ErrorAction SilentlyContinue | ForEach-Object {
-            $target = Join-Path $outRoot ('C\Windows\Prefetch\{0}' -f $_.Name)
-            Invoke-Step -Action 'file_copy' -Category 'disk' `
-                -Command ("copy `"{0}`"" -f $_.FullName) -Target $target `
-                -Script { Copy-Item -LiteralPath $_.FullName -Destination $target -Force }
-        }
-    }
+    Add-DiskTree -Root 'C:\Windows\Prefetch' -Filter '*.pf'
+
     # Scheduled task definitions (persistence T1053)
     Add-DiskTree -Root 'C:\Windows\System32\Tasks'
     Add-DiskTree -Root 'C:\Windows\SysWOW64\Tasks'
@@ -884,7 +1079,7 @@ function Collect-Volatile {
 
     Invoke-Step -Action 'systeminfo' -Category 'volatile' -Command 'systeminfo' `
         -Target (Join-Path $v 'systeminfo.txt') `
-        -Script { systeminfo 2>&1 | Out-File -FilePath (Join-Path $v 'systeminfo.txt') -Encoding UTF8 }
+        -Script { Save-NativeOutput -Path (Join-Path $v 'systeminfo.txt') -Exe 'systeminfo.exe' }
 
     Invoke-Step -Action 'timezone' -Category 'volatile' -Command 'Get-TimeZone; w32tm /query' `
         -Target (Join-Path $v 'timezone.txt') `
@@ -921,7 +1116,7 @@ function Collect-Volatile {
 
     Invoke-Step -Action 'scheduled_tasks' -Category 'volatile' -Command 'schtasks /query /fo CSV /v' `
         -Target (Join-Path $v 'scheduled_tasks.csv') `
-        -Script { schtasks /query /fo CSV /v 2>&1 | Out-File -FilePath (Join-Path $v 'scheduled_tasks.csv') -Encoding UTF8 }
+        -Script { Save-NativeOutput -Path (Join-Path $v 'scheduled_tasks.csv') -Exe 'schtasks.exe' -Arguments '/query', '/fo', 'CSV', '/v' }
 
     Invoke-Step -Action 'local_users' -Category 'volatile' -Command 'Get-CimInstance Win32_UserAccount' `
         -Target (Join-Path $v 'local_users.csv') `
@@ -934,21 +1129,15 @@ function Collect-Volatile {
     Invoke-Step -Action 'sessions' -Category 'volatile' -Command 'query user' `
         -Target (Join-Path $v 'sessions.txt') `
         -Script {
-            # No interactive session is a normal state, but the tool reports it on
-            # stderr, which Windows PowerShell turns into a terminating error under
-            # this script's Stop preference - so it is relaxed for the call itself.
-            $ErrorActionPreference = 'Continue'
-            (query user 2>&1) | Out-File -FilePath (Join-Path $v 'sessions.txt') -Encoding UTF8
-            $global:LASTEXITCODE = 0
+            # No interactive session is a normal state, reported with a non-zero exit.
+            Save-NativeOutput -Path (Join-Path $v 'sessions.txt') -Exe 'query.exe' -Arguments 'user' -IgnoreExitCode
         }
 
     # Autoruns-style registry triage (fast; complements the offline hives)
     Invoke-Step -Action 'autoruns_registry' -Category 'volatile' -Command 'reg query Run/RunOnce/Winlogon/IFEO' `
         -Target (Join-Path $v 'autoruns_registry.txt') `
         -Script {
-            # A key that does not exist is a finding, not an error, but reg.exe says so
-            # on stderr - same terminating-error problem as the session query above.
-            $ErrorActionPreference = 'Continue'
+            # A key that does not exist is a finding, not an error.
             $o = Join-Path $v 'autoruns_registry.txt'
             $keys = @(
                 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run',
@@ -961,19 +1150,17 @@ function Collect-Volatile {
             Set-Content -Path $o -Value '' -Encoding UTF8
             foreach ($k in $keys) {
                 Add-Content -Path $o -Value "==== $k ====" -Encoding UTF8
-                (reg query $k /s 2>&1) | Out-File -FilePath $o -Append -Encoding UTF8
+                Save-NativeOutput -Path $o -Exe 'reg.exe' -Arguments 'query', $k, '/s' -Append -IgnoreExitCode
             }
-            $global:LASTEXITCODE = 0
         }
 
     Invoke-Step -Action 'network_config' -Category 'volatile' -Command 'ipconfig /all; route print' `
         -Target (Join-Path $v 'network_config.txt') `
         -Script {
             $o = Join-Path $v 'network_config.txt'
-            (ipconfig /all 2>&1) | Out-File -FilePath $o -Encoding UTF8
+            Save-NativeOutput -Path $o -Exe 'ipconfig.exe' -Arguments '/all' -IgnoreExitCode
             "`n==== route print ====" | Out-File -FilePath $o -Append -Encoding UTF8
-            (route print 2>&1) | Out-File -FilePath $o -Append -Encoding UTF8
-            $global:LASTEXITCODE = 0
+            Save-NativeOutput -Path $o -Exe 'route.exe' -Arguments 'print' -Append -IgnoreExitCode
         }
 
     Invoke-Step -Action 'smb' -Category 'volatile' -Command 'Get-SmbShare/Session; net use' `
@@ -985,20 +1172,19 @@ function Collect-Volatile {
             '==== SmbSession ===='  | Out-File -FilePath $o -Append -Encoding UTF8
             (Get-SmbSession -ErrorAction SilentlyContinue | Format-Table -AutoSize | Out-String) | Out-File -FilePath $o -Append -Encoding UTF8
             '==== net use ===='    | Out-File -FilePath $o -Append -Encoding UTF8
-            (net use 2>&1) | Out-File -FilePath $o -Append -Encoding UTF8
-            $global:LASTEXITCODE = 0
+            Save-NativeOutput -Path $o -Exe 'net.exe' -Arguments 'use' -Append -IgnoreExitCode
         }
 
     if ($Profile -eq 'full') {
         Invoke-Step -Action 'arp' -Category 'volatile' -Command 'arp -a' `
             -Target (Join-Path $v 'arp.txt') `
-            -Script { arp -a 2>&1 | Out-File -FilePath (Join-Path $v 'arp.txt') -Encoding UTF8 }
+            -Script { Save-NativeOutput -Path (Join-Path $v 'arp.txt') -Exe 'arp.exe' -Arguments '-a' -IgnoreExitCode }
         Invoke-Step -Action 'dns_cache' -Category 'volatile' -Command 'Get-DnsClientCache' `
             -Target (Join-Path $v 'dns_cache.csv') `
             -Script { Get-DnsClientCache -ErrorAction SilentlyContinue | Export-Csv -Path (Join-Path $v 'dns_cache.csv') -NoTypeInformation -Encoding UTF8 }
         Invoke-Step -Action 'drivers' -Category 'volatile' -Command 'driverquery /v /fo csv' `
             -Target (Join-Path $v 'drivers.csv') `
-            -Script { driverquery /v /fo csv 2>&1 | Out-File -FilePath (Join-Path $v 'drivers.csv') -Encoding UTF8; $global:LASTEXITCODE = 0 }
+            -Script { Save-NativeOutput -Path (Join-Path $v 'drivers.csv') -Exe 'driverquery.exe' -Arguments '/v', '/fo', 'csv' }
         Invoke-Step -Action 'hotfixes' -Category 'volatile' -Command 'Get-HotFix' `
             -Target (Join-Path $v 'hotfixes.csv') `
             -Script { Get-HotFix -ErrorAction SilentlyContinue | Select-Object HotFixID, Description, InstalledOn, InstalledBy | Export-Csv -Path (Join-Path $v 'hotfixes.csv') -NoTypeInformation -Encoding UTF8 }
@@ -1025,59 +1211,115 @@ function Collect-Memory {
     Write-Log "  memory -> skipped: $msg" 'WARN'
 }
 
-# Pack the collection into a single .zip and hash it (outer chain-of-custody seal).
-function Compress-Collection {
-    $parent  = Split-Path -Parent $outRoot
-    $leaf    = Split-Path -Leaf $outRoot
-    $archive = "$outRoot.zip"
-    if (Test-Path -LiteralPath $archive -ErrorAction SilentlyContinue) { Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue }
-    Write-Log "Compressing collection -> $leaf.zip"
-
-    $ok = $false
-    # Each attempt gets its own catch. Sharing one would let tar failing - including by
-    # writing to stderr, which this PowerShell edition turns into a terminating error -
-    # skip the very fallback that exists to handle tar failing.
+# Every file goes in explicitly. tar.exe is not used: on names outside the ANSI code page
+# (any Cyrillic or CJK file name) it crashes and leaves a corrupt archive. Compress-Archive
+# is not used either: it leaves out hidden files - NTUSER.DAT and UsrClass.dat are hidden -
+# without a word, and cannot take one larger than 2 GB.
+function New-CollectionArchive {
+    param([string]$Archive, [string[]]$Files, [string]$Leaf)
+    $stream = [System.IO.File]::Open($Archive, 'Create', 'ReadWrite', 'None')
     try {
-        if (Get-Command tar.exe -ErrorAction SilentlyContinue) {
-            $global:LASTEXITCODE = 0
-            tar.exe -a -cf $archive -C $parent $leaf 2>&1 | Out-Null
-            $ok = ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $archive -ErrorAction SilentlyContinue))
-        }
-    }
-    catch { Write-Log "  tar failed, falling back: $($_.Exception.Message)" 'WARN'; $ok = $false }
-
-    if (-not $ok) {
+        $zip = New-Object System.IO.Compression.ZipArchive($stream, [System.IO.Compression.ZipArchiveMode]::Create, $true)
         try {
-            Compress-Archive -Path $outRoot -DestinationPath $archive -Force
-            $ok = Test-Path -LiteralPath $archive -ErrorAction SilentlyContinue
-        }
-        catch { Write-Log "  compression error: $($_.Exception.Message)" 'WARN'; $ok = $false }
-    }
-
-    if ($ok) {
-        # The archive exists; from here nothing may throw, or the collection would end up
-        # packed but unsealed - or worse, with the working folder already deleted.
-        try {
-            $hash = (Get-FileHash -Path $archive -Algorithm SHA256 -ErrorAction Stop).Hash.ToLower()
-            [System.IO.File]::WriteAllText("$archive.sha256", "$hash  $leaf.zip`n", $script:Utf8NoBom)
-            $size = (Get-Item -LiteralPath $archive -ErrorAction SilentlyContinue).Length
-            Write-Log ("  archive: {0} ({1:N1} MB) sha256={2}" -f "$leaf.zip", ($size / 1MB), $hash)
-            if (-not $KeepFolder) {
-                Write-Log '  removing working folder (use -KeepFolder to retain it)'
-                Remove-Item -LiteralPath $outRoot -Recurse -Force -ErrorAction SilentlyContinue
+            foreach ($file in $Files) {
+                $entry = $Leaf + '/' + $file.Substring($outRoot.Length + 1).Replace('\', '/')
+                [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                    $zip, $file, $entry, [System.IO.Compression.CompressionLevel]::Optimal)
             }
         }
-        catch {
-            # An unsealed archive is still evidence, but the operator has to be told it is
-            # unsealed, and the working folder is kept so nothing is lost.
-            Write-Log "  archive written but sealing it failed: $($_.Exception.Message)" 'WARN'
-            Write-Log '  keeping the working folder - verify the archive manually' 'WARN'
-        }
-        $script:FinalArtifact = $archive
+        finally { $zip.Dispose() }
     }
-    else {
-        Write-Log '  compression failed - keeping uncompressed folder' 'WARN'
-        $script:FinalArtifact = $outRoot
+    finally { $stream.Dispose() }
+}
+
+# Read the archive back and compare it with what was collected: every hash the manifest
+# recorded, and the presence and size of the rest. Returns the discrepancies.
+function Test-CollectionArchive {
+    param([string]$Archive, [string[]]$Files, [string]$Leaf)
+    $problems = New-Object 'System.Collections.Generic.List[string]'
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($Archive)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $entries = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($e in $zip.Entries) { $entries[$e.FullName.Substring($Leaf.Length + 1)] = $e }
+        foreach ($rel in $script:Hashes.Keys) {
+            if (-not $entries.ContainsKey($rel)) { $problems.Add("missing: $rel"); continue }
+            $content = $entries[$rel].Open()
+            try { $hash = [BitConverter]::ToString($sha.ComputeHash($content)).Replace('-', '').ToLower() }
+            finally { $content.Dispose() }
+            if ($hash -ne $script:Hashes[$rel]) { $problems.Add("content differs: $rel") }
+        }
+        foreach ($file in $Files) {
+            $rel = $file.Substring($outRoot.Length + 1).Replace('\', '/')
+            if ($script:Hashes.ContainsKey($rel)) { continue }
+            if (-not $entries.ContainsKey($rel)) { $problems.Add("missing: $rel") }
+            elseif ($entries[$rel].Length -ne (New-Object System.IO.FileInfo($file)).Length) { $problems.Add("size differs: $rel") }
+        }
+    }
+    finally { $zip.Dispose(); $sha.Dispose() }
+    return $problems.ToArray()
+}
+
+# Pack the collection into a single .zip and hash it (outer chain-of-custody seal). The
+# working folder is only ever deleted after the archive has been read back and matched.
+function Compress-Collection {
+    $leaf    = Split-Path -Leaf $outRoot
+    $archive = "$outRoot.zip"
+    $script:FinalArtifact = $outRoot
+    $claimed = $false; $packed = $false
+    try {
+        # Both assemblies: Windows PowerShell loads neither on its own.
+        Add-Type -AssemblyName System.IO.Compression
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        # Worst case the archive is as large as the folder; better no archive than a
+        # production volume filled to the brim.
+        Assert-FreeSpace -Bytes $script:Counters.bytes
+        if (Test-Path -LiteralPath $archive) { throw "$archive already exists" }
+        Write-Log "Compressing collection -> $leaf.zip"
+        # Nothing may be logged from here until the archive is verified: collection.log is
+        # one of the files being packed.
+        $files = [System.IO.Directory]::GetFiles($outRoot, '*', [System.IO.SearchOption]::AllDirectories)
+        $claimed = $true
+        foreach ($path in $archive, "$archive.sha256") {
+            [System.IO.File]::Create($path).Dispose()
+            Protect-OutputPath $path
+        }
+        New-CollectionArchive -Archive $archive -Files $files -Leaf $leaf
+        $packed = $true
+    }
+    catch {
+        $script:Incomplete = $true
+        Write-Log "  not compressed - keeping the uncompressed folder: $($_.Exception.Message)" 'WARN'
+        return
+    }
+    finally {
+        # Also reached on Ctrl+C: half an archive must not be left looking like a whole
+        # one. Only ever our own - one that was already there is not touched.
+        if ($claimed -and -not $packed) {
+            foreach ($path in $archive, "$archive.sha256") { try { [System.IO.File]::Delete($path) } catch { } }
+        }
+    }
+
+    try {
+        $problems = @(Test-CollectionArchive -Archive $archive -Files $files -Leaf $leaf)
+        $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256 -ErrorAction Stop).Hash.ToLower()
+        [System.IO.File]::WriteAllText("$archive.sha256", "$hash  $leaf.zip`n", $script:Utf8NoBom)
+        $script:FinalArtifact = $archive
+        Write-Log ("  archive: {0} ({1:N1} MB) sha256={2}" -f "$leaf.zip", ((Get-Item -LiteralPath $archive).Length / 1MB), $hash)
+        if ($problems.Count -gt 0) { throw "$($problems.Count) file(s) do not match the collection, first: $($problems[0])" }
+        Write-Log "  archive verified: $($files.Count) files"
+    }
+    catch {
+        # An archive that could not be verified or sealed is still evidence, but the
+        # operator has to be told, and the working folder is kept so nothing is lost.
+        $script:Incomplete = $true
+        Write-Log "  archive could not be verified: $($_.Exception.Message)" 'WARN'
+        Write-Log '  keeping the working folder as well' 'WARN'
+        return
+    }
+    if (-not $KeepFolder) {
+        Write-Log '  removing working folder (use -KeepFolder to retain it)'
+        Remove-Item -LiteralPath $outRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -1089,6 +1331,7 @@ if ($Disk) { $selected += 'disk' }
 if ($Volatile) { $selected += 'volatile' }
 if ($Memory) { $selected += 'memory' }
 
+Protect-OutputPath $outRoot
 Write-Log "Artifact-extract $script:CollectorVersion starting on $hostName"
 Write-Log "Elevated: $script:IsElevated | Profile: $Profile | Categories: $($selected -join ', ')"
 Write-Log "Output: $outRoot"
@@ -1096,7 +1339,7 @@ if (-not $script:IsElevated) { Write-Log 'Not elevated - disk collection will be
 if (-not $script:CanRunNative) {
     Write-Log '****************************************************************' 'WARN'
     Write-Log 'This PowerShell host cannot launch native executables.' 'WARN'
-    Write-Log 'reg / wevtutil / esentutl / tar will all fail, so registry hives,' 'WARN'
+    Write-Log 'reg / wevtutil / esentutl will all fail, so registry hives,' 'WARN'
     Write-Log 'event log exports and locked files CANNOT be collected.' 'WARN'
     if ($script:IsPackagedHost) { Write-Log 'Cause: running from a packaged (Microsoft Store) PowerShell.' 'WARN' }
     Write-Log 'Re-run from Windows PowerShell:  powershell.exe -File .\artifact-extract.ps1' 'WARN'
@@ -1105,6 +1348,23 @@ if (-not $script:CanRunNative) {
         -ExitCode $null -Bytes 0 -Sha256 $null -DurationMs 0 -Status 'degraded' `
         -Message 'host cannot launch native executables; hives/event logs/locked files unavailable'
 }
+
+# A 32-bit process on 64-bit Windows is shown SysWOW64 in place of System32: the hives,
+# event logs and tasks it finds there are not the ones that matter, and nothing says so.
+if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+    $script:Incomplete = $true
+    Write-Log '32-bit PowerShell on 64-bit Windows: System32 is redirected, so the collection will be WRONG.' 'WARN'
+    Write-Log 'Re-run from the 64-bit PowerShell.' 'WARN'
+    Write-Manifest -Action 'host_capability' -Command 'process bitness' -Target $null -Category 'meta' `
+        -ExitCode $null -Bytes 0 -Sha256 $null -DurationMs 0 -Status 'error' `
+        -Message '32-bit process on 64-bit Windows; System32 content is redirected to SysWOW64'
+}
+
+# Writing to the volume under investigation overwrites unallocated space, which is where
+# deleted evidence lives. Sometimes there is no alternative, so it is recorded, not refused.
+$freeAtStart = Get-FreeBytes
+$onSource = $outRoot.StartsWith([Environment]::GetFolderPath('Windows').Substring(0, 3), [StringComparison]::OrdinalIgnoreCase)
+if ($onSource) { Write-Log 'The output is on the system volume being collected from - prefer -Output on external media.' 'WARN' }
 
 # metadata.json. Everything here is descriptive, so nothing in it may abort the run: a
 # damaged WMI repository is both a plausible host state and a finding in its own right,
@@ -1139,6 +1399,8 @@ $metadata = [ordered]@{
     vss_historical     = [bool]$Vss
     keep_folder        = [bool]$KeepFolder
     output_root        = $Output
+    output_on_source   = $onSource
+    output_free_bytes  = $freeAtStart
     ps_version         = $PSVersionTable.PSVersion.ToString()
     native_execution   = $script:CanRunNative
     packaged_host      = $script:IsPackagedHost
@@ -1146,54 +1408,71 @@ $metadata = [ordered]@{
 [System.IO.File]::WriteAllText((Join-Path $outRoot 'metadata.json'),
     ($metadata | ConvertTo-Json -Depth 4), $script:Utf8NoBom)
 
+# Close the manifest: note a clock change, then seal. Nothing may append to it past the
+# seal, which would no longer describe the file - a run that honestly recorded something
+# late would look indistinguishable from a tampered one.
+function Close-Collection {
+    $elapsed = $script:Clock.Elapsed.TotalSeconds
+    # The two clocks disagreeing means the host's moved while we were collecting. That is
+    # a chain-of-custody fact, not a cosmetic one: every timestamp written before the jump
+    # is on the old clock, and an analyst correlating this collection with another source
+    # has to know. So it is recorded rather than quietly absorbed.
+    $wallSeconds = ((Get-Date).ToUniversalTime() - $script:StartUtc).TotalSeconds
+    $skew = $wallSeconds - $elapsed
+    if ([math]::Abs($skew) -gt 60) {
+        Write-Manifest -Action 'clock_change' -Command 'monotonic timer vs wall clock' -Target $null `
+            -Category 'meta' -ExitCode $null -Bytes 0 -Sha256 $null -DurationMs 0 -Status 'degraded' `
+            -Message ("host clock moved {0:N0}s during collection; timestamps recorded before the jump are on the earlier clock" -f $skew)
+        Write-Log ("Host clock moved {0:N0}s during collection - earlier timestamps reflect the previous clock" -f $skew) 'WARN'
+    }
+    # Failing to seal must not cost the collection - it degrades to an unsealed one.
+    try {
+        $manifestHash = (Get-FileHash -LiteralPath $script:ManifestPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLower()
+        [System.IO.File]::WriteAllText((Join-Path $outRoot 'manifest.sha256'),
+            "$manifestHash  collection_manifest.ndjson`n", $script:Utf8NoBom)
+    }
+    catch {
+        $script:Incomplete = $true
+        Write-Log "  could not seal the manifest: $($_.Exception.Message)" 'WARN'
+    }
+    Write-Log ("Done in {0:N1}s | ok={1} degraded={2} error={3} skipped={4} | {5:N1} MB" -f `
+        $elapsed, $script:Counters.ok, $script:Counters.degraded, $script:Counters.error, `
+        $script:Counters.skipped, ($script:Counters.bytes / 1MB))
+}
+
 # A failure inside a module must never cost us the whole collection: whatever was gathered
-# still gets sealed and packed below.
+# still gets sealed and packed. Ctrl+C skips the catch but not the finally, so an
+# interrupted run is sealed too; it is left unpacked, because the operator wants out.
+$finished = $false
 try {
     if ($Disk) { Collect-Disk }
     if ($Volatile) { Collect-Volatile }
     if ($Memory) { Collect-Memory }
+    $finished = $true
 }
 catch {
+    $finished = $true
+    $script:Incomplete = $true
     Write-Log "Collection stopped early: $($_.Exception.Message)" 'WARN'
     Write-Manifest -Action 'collection_error' -Command 'n/a' -Target $null -Category 'meta' `
         -ExitCode $null -Bytes 0 -Sha256 $null -DurationMs 0 -Status 'error' `
         -Message $_.Exception.Message
 }
-
-$elapsed = $script:Clock.Elapsed.TotalSeconds
-# The two clocks disagreeing means the host's moved while we were collecting. That is
-# a chain-of-custody fact, not a cosmetic one: every timestamp written before the jump
-# is on the old clock, and an analyst correlating this collection with another source
-# has to know. So it is recorded rather than quietly absorbed.
-$wallSeconds = ((Get-Date).ToUniversalTime() - $script:StartUtc).TotalSeconds
-$skew = $wallSeconds - $elapsed
-if ([math]::Abs($skew) -gt 60) {
-    Write-Manifest -Action 'clock_change' -Command 'monotonic timer vs wall clock' -Target $null `
-        -Category 'meta' -ExitCode $null -Bytes 0 -Sha256 $null -DurationMs 0 -Status 'degraded' `
-        -Message ("host clock moved {0:N0}s during collection; timestamps recorded before the jump are on the earlier clock" -f $skew)
-    Write-Log ("Host clock moved {0:N0}s during collection - earlier timestamps reflect the previous clock" -f $skew) 'WARN'
-}
-
-# Seal the manifest, then pack everything into a single archive. Nothing may append to
-# the manifest past this point: the seal would no longer describe the file, and a run
-# that honestly recorded a clock change would look indistinguishable from a tampered one.
-# Failing to seal must not cost the collection either - it degrades to an unsealed one.
-try {
-    if (Test-Path -LiteralPath $script:ManifestPath -ErrorAction SilentlyContinue) {
-        $manifestHash = (Get-FileHash -Path $script:ManifestPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLower()
-        [System.IO.File]::WriteAllText((Join-Path $outRoot 'manifest.sha256'),
-            "$manifestHash  collection_manifest.ndjson`n", $script:Utf8NoBom)
+finally {
+    if (-not $finished) {
+        Write-Manifest -Action 'collection_interrupted' -Command 'n/a' -Target $null -Category 'meta' `
+            -ExitCode $null -Bytes 0 -Sha256 $null -DurationMs 0 -Status 'error' `
+            -Message 'stopped by the operator; the step in progress may have left a partial file with no entry of its own'
+        Write-Log "Interrupted - sealing what was collected in $outRoot" 'WARN'
     }
+    Close-Collection
 }
-catch { Write-Log "  could not seal the manifest: $($_.Exception.Message)" 'WARN' }
-
-Write-Log ("Done in {0:N1}s | ok={1} degraded={2} error={3} skipped={4} | {5:N1} MB" -f `
-    $elapsed, $script:Counters.ok, $script:Counters.degraded, $script:Counters.error, `
-    $script:Counters.skipped, ($script:Counters.bytes / 1MB))
 
 Compress-Collection
 
 Write-Host ''
 Write-Host "Collection written to: $script:FinalArtifact"
-# The collector ran to completion; per-step status lives in the manifest, so exit clean.
+# Per-step detail lives in the manifest; the exit code only says whether to go and look.
+# Steps marked degraded do not count: an empty log or an unregistered channel is normal.
+if ($script:Counters.error -gt 0 -or $script:Incomplete -or -not $script:IsElevated) { exit 2 }
 exit 0
