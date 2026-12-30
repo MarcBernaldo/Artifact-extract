@@ -10,30 +10,58 @@ jobs:
   hashes:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Published hashes match the scripts
         run: sha256sum -c SHA256SUMS
 
-  linux:
+  shellcheck:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y busybox shellcheck
-      - run: shellcheck artifact-extract.sh tests/test-collector.sh
-      - run: sh tests/test-collector.sh dash
-      - run: sh tests/test-collector.sh "bash --posix"
-      - run: sh tests/test-collector.sh "busybox sh"
-      - name: Appliance userland (busybox tar, find, timeout)
-        run: docker run --rm -v "$PWD:/w:ro" alpine sh /w/tests/test-collector.sh sh
-      - name: Real collection as root
+      - uses: actions/checkout@v5
+      - run: docker run --rm -v "$PWD:/mnt:ro" koalaman/shellcheck:v0.12.0 artifact-extract.sh tests/test-collector.sh
+
+  linux:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sh: [dash, "bash --posix", "busybox sh"]
+    steps:
+      - uses: actions/checkout@v5
+      - if: matrix.sh == 'busybox sh'
+        run: sudo apt-get update && sudo apt-get install -y busybox
+      - run: sh tests/test-collector.sh "${{ matrix.sh }}"
+
+  # The whole userland is busybox here, not only the shell: tar, find, timeout, df...
+  linux-appliance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker run --rm -e GITHUB_ACTIONS -v "$PWD:/w:ro" alpine:3 sh /w/tests/test-collector.sh sh
+
+  linux-real-run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Collect as root
         run: |
           rc=0; sudo sh artifact-extract.sh --all --output /tmp/out || rc=$?
           [ "$rc" = 0 ] || [ "$rc" = 2 ]
           sudo chown -R "$USER" /tmp/out
+      - name: Check seals, manifest and contents
+        run: |
           cd /tmp/out && sha256sum -c ./*.sha256
           tar xzf ./*.tar.gz && cd ./*_linux_*/ && sha256sum -c manifest.sha256
-          python3 -c 'import json; [json.loads(l) for l in open("collection_manifest.ndjson", encoding="utf-8")]; json.load(open("metadata.json"))'
-          test -s "[root]/etc/shadow"
+          python3 - <<'PY'
+          import json
+          lines = [json.loads(l) for l in open("collection_manifest.ndjson", encoding="utf-8")]
+          json.load(open("metadata.json"))
+          failed = [l for l in lines if l["status"] == "error"]
+          for l in failed: print("::error::" + l["action"] + ": " + l["command"] + ": " + str(l.get("message")))
+          assert not failed, f"{len(failed)} step(s) failed"
+          PY
+          test -s "[root]/etc/shadow" && test -s live_response/process/ps.txt
+          find "[root]/var/log/journal" "[root]/run/log/journal" -type f 2>/dev/null | grep -q .
 
   windows:
     runs-on: windows-latest
@@ -42,7 +70,7 @@ jobs:
       matrix:
         engine: [powershell, pwsh]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: NTFS reader
         shell: cmd
         run: ${{ matrix.engine }} -NoProfile -ExecutionPolicy Bypass -File tests\Test-NtfsReader.ps1

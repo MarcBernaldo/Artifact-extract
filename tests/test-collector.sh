@@ -14,11 +14,19 @@ FAILURES=0
 
 check() { # <description> <command...>
     _d="$1"; shift
-    if "$@"; then echo "  PASS  $_d"; else echo "  FAIL  $_d"; FAILURES=$((FAILURES+1)); fi
+    if "$@"; then echo "  PASS  $_d"; else
+        echo "  FAIL  $_d"; FAILURES=$((FAILURES+1))
+        [ -n "$GITHUB_ACTIONS" ] && echo "::error::$SH_UNDER_TEST: $_d"
+    fi
 }
+# The helpers below are passed to check by name.
+# shellcheck disable=SC2329
 has() { grep -q -- "$2" "$1"; }
+# shellcheck disable=SC2329
 hasnt() { ! grep -q -- "$2" "$1"; }
+# shellcheck disable=SC2329
 eq() { [ "$1" = "$2" ] || { echo "        got '$1', expected '$2'"; return 1; }; }
+# shellcheck disable=SC2329
 json_ok() {
     command -v python3 >/dev/null 2>&1 || return 0
     python3 -c 'import json,sys
@@ -92,6 +100,7 @@ check 'archive seal' sh -c "cd '$OUT' && sha256sum -c ./*.sha256 >/dev/null 2>&1
 check 'the archive is private' eq "$(ls -l "$ARCHIVE" | cut -c1-10)" '-rw-------'
 
 echo 'Environment'
+# shellcheck disable=SC2016  # expanded by the generated script
 build 'copy_artifact /nonexistent; printf "%s" "$LD_LIBRARY_PATH$BASH_ENV" > "$OUT_ROOT/env.txt"' "$T/env-artifact-extract.sh"
 LD_LIBRARY_PATH=/tmp/evil; export LD_LIBRARY_PATH
 run env
@@ -100,6 +109,7 @@ check 'loader variables are dropped' [ ! -s "$D/env.txt" ]
 check '... and recorded' has "$M" 'LD_LIBRARY_PATH=/tmp/evil'
 
 echo 'Limits'
+# shellcheck disable=SC2016  # expanded by the generated script
 build 'STEP_TIMEOUT=1; run_step hang "sleep 60" "$OUT_ROOT/h.txt" disk sleep 60; run_step after echo "$OUT_ROOT/a.txt" disk echo after' "$T/slow-artifact-extract.sh"
 _t0=$(date +%s); run slow; _t1=$(date +%s)
 check 'a hung command is stopped' [ $((_t1 - _t0)) -lt 20 ]

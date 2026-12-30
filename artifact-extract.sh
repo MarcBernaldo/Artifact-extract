@@ -98,9 +98,9 @@ if [ "$(id -u 2>/dev/null)" = "0" ]; then IS_ROOT=1; else IS_ROOT=0; fi
 
 # --- Tool fallback resolution -------------------------------------------------------
 have() { command -v "$1" >/dev/null 2>&1; }
-if have sha256sum; then SHA_TOOL=sha256sum
-elif have shasum; then SHA_TOOL=shasum
-elif have openssl; then SHA_TOOL=openssl
+if have sha256sum; then SHA_TOOL='sha256sum'
+elif have shasum; then SHA_TOOL='shasum'
+elif have openssl; then SHA_TOOL='openssl'
 else SHA_TOOL=''; fi
 sha256_of() {
     case "$SHA_TOOL" in
@@ -111,7 +111,7 @@ sha256_of() {
 }
 
 # timeout(1) is not POSIX and its syntax has changed, so ask it rather than guess.
-if timeout -k 1 5 true 2>/dev/null; then TIMEOUT_KIND=kill
+if timeout -k 1 5 true 2>/dev/null; then TIMEOUT_KIND='kill'
 elif timeout 5 true 2>/dev/null; then TIMEOUT_KIND=plain
 else TIMEOUT_KIND=''; fi
 
@@ -541,6 +541,7 @@ collect_volatile() {
         [ -e /var/log/btmp ] || { echo "no /var/log/btmp on this host"; exit 0; }
         lastb -F -a || lastb'
     run_step who 'who -a' "$LR/system/who.txt" volatile sh -c 'who -a || who'
+    # shellcheck disable=SC2016  # an awk program
     run_step uid0_accounts 'awk UID0 /etc/passwd' "$LR/system/uid0_accounts.txt" volatile awk -F: '$3==0{print $1}' /etc/passwd
 
     # --- Persistence live views ---
@@ -651,6 +652,7 @@ seal() {
 
 # An interrupted run is sealed as it stands and left unpacked: whoever stopped it wants
 # out, and a lost SSH session must not cost what was already collected.
+# shellcheck disable=SC2329  # called from the traps
 interrupted() {
     trap '' INT TERM HUP
     [ -n "$CHILD" ] && kill "$CHILD" 2>/dev/null
