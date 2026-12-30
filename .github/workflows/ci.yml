@@ -71,8 +71,9 @@ jobs:
 
   # sh here is bash in POSIX mode; dash comes with the system too.
   # One job for everything: these machines are scarce, and a job that waits too long is dropped.
+  # Intel, because the ARM ones (macos-latest) were not being given out at all.
   macos:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
