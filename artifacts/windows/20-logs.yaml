@@ -1,0 +1,34 @@
+- id: win_event_logs
+  question: Who logged on, what was installed and what was alerted on? Every channel, not a selection.
+  kind: event_logs
+  history: true
+  paths: ['%system32%\winevt\Logs\']
+  filter: ['*.evtx']
+  attack: [T1078, T1070.001]
+  parser: [art_evtx_security, art_evtx_system, art_evtx_application, art_evtx_powershell, art_evtx_powershell_scripts, art_evtx_sysmon, art_evtx_tasks, art_evtx_wmi, art_evtx_defender, art_evtx_bits, art_evtx_rdp_in, art_evtx_rdp_out, art_evtx_rdp_auth, art_evtx_rdp_sessions]
+
+- id: win_defender_log
+  question: What did Microsoft Defender scan, block or have excluded?
+  paths: ['%programdata%\Microsoft\Windows Defender\Support\']
+  filter: ['MPLog-*']
+  attack: [T1562.001]
+  parser: null
+
+- id: win_defender_detections
+  question: What did Microsoft Defender detect, and where?
+  paths: ['%programdata%\Microsoft\Windows Defender\Scans\History\Service\']
+  attack: [T1562.001]
+  parser: null
+
+- id: win_firewall_log
+  question: Which connections did the host firewall allow or drop?
+  paths: ['%system32%\LogFiles\Firewall\']
+  attack: [T1562.004]
+  parser: null
+
+- id: win_iis_logs
+  question: What was requested of the web server, and from where?
+  profiles: [full, web]
+  paths: ['%systemdrive%\inetpub\logs\LogFiles\']
+  attack: [T1190, T1505.003]
+  parser: null

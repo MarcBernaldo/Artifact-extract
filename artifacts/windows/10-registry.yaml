@@ -1,0 +1,38 @@
+- id: win_system_hives
+  question: How is the host configured, which services and accounts does it have, what starts on its own?
+  kind: system_hive
+  history: true
+  paths:
+    - '%system32%\config\SYSTEM'
+    - '%system32%\config\SOFTWARE'
+    - '%system32%\config\SAM'
+    - '%system32%\config\SECURITY'
+    - '%system32%\config\DEFAULT'
+  attack: [T1547, T1543, T1003.002]
+  parser: [art_machine_info, art_reg_persistence, art_reg_services, art_reg_users, art_reg_tasks, art_reg_shimcache, art_reg_bam, art_reg_installed, art_reg_profile_list]
+
+- id: win_user_hives
+  question: What did each user run, open and connect to?
+  kind: hive
+  admin: true
+  history: true
+  paths:
+    - '%user%\NTUSER.DAT'
+    - '%user%\AppData\Local\Microsoft\Windows\UsrClass.dat'
+  attack: [T1547.001, T1204]
+  parser: [art_reg_userassist, art_reg_user_activity, art_reg_run_mru, art_reg_rdp_outbound, art_reg_explorer_input]
+
+- id: win_amcache
+  question: Which programs have been on this host, and with what hash?
+  kind: hive
+  admin: true
+  history: true
+  paths: ['%systemroot%\AppCompat\Programs\Amcache.hve']
+  attack: [T1204]
+  parser: [art_amcache]
+
+- id: win_regback
+  question: What did the registry look like before?
+  paths: ['%system32%\config\RegBack\']
+  attack: [T1112]
+  parser: null

@@ -1,0 +1,30 @@
+- id: win_scheduled_tasks
+  question: Which tasks are scheduled, and what do they run?
+  paths:
+    - '%system32%\Tasks\'
+    - '%systemroot%\SysWOW64\Tasks\'
+  attack: [T1053.005]
+  parser: [art_tasks]
+
+- id: win_at_jobs
+  question: Are there tasks in the old format, which current tools do not list?
+  paths: ['%systemroot%\Tasks\']
+  filter: ['*.job']
+  attack: [T1053.002]
+  parser: null
+
+- id: win_startup_folders
+  question: What starts when a user logs on?
+  paths:
+    - '%programdata%\Microsoft\Windows\Start Menu\Programs\Startup\'
+    - '%user%\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\'
+  attack: [T1547.001]
+  parser: [art_lnk]
+
+- id: win_wmi_repository
+  question: Is anything persisting through WMI event subscriptions?
+  profiles: [full, ransomware]
+  admin: true
+  paths: ['%system32%\wbem\Repository\']
+  attack: [T1546.003]
+  parser: [art_wmi_persistence, art_wmi_ccm_rua]

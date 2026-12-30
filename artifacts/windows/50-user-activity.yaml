@@ -1,0 +1,54 @@
+- id: win_recent_files
+  question: Which files and folders did each user open?
+  paths: ['%user%\AppData\Roaming\Microsoft\Windows\Recent\']
+  attack: [T1005]
+  parser: [art_lnk, art_jumplist]
+
+- id: win_chromium_history
+  question: Which sites did each user visit, and what did they download? Every browser profile, not just the default.
+  admin: true
+  paths:
+    - '%user%\AppData\Local\Google\Chrome\User Data\'
+    - '%user%\AppData\Local\Microsoft\Edge\User Data\'
+  filter: [History, History-journal, History-wal, History-shm]
+  attack: [T1189, T1566.002]
+  parser: [art_browser]
+
+- id: win_firefox_history
+  question: The same, in Firefox.
+  admin: true
+  paths: ['%user%\AppData\Roaming\Mozilla\Firefox\Profiles\']
+  filter: [places.sqlite, places.sqlite-wal, places.sqlite-shm]
+  attack: [T1189, T1566.002]
+  parser: [art_browser]
+
+- id: win_webcache
+  question: What was requested through the components of Internet Explorer and Windows itself?
+  admin: true
+  paths: ['%user%\AppData\Local\Microsoft\Windows\WebCache\']
+  attack: [T1071.001]
+  parser: null
+
+- id: win_activity_timeline
+  question: Which applications and documents did each user have open, and when?
+  admin: true
+  paths: ['%user%\AppData\Local\ConnectedDevicesPlatform\']
+  filter: [ActivitiesCache.db, ActivitiesCache.db-wal, ActivitiesCache.db-shm]
+  attack: [T1204]
+  parser: [art_win_timeline]
+
+- id: win_recycle_bin
+  question: What was deleted, from where and when? The deleted content itself ($R) is not taken.
+  paths: ['%volume%\$Recycle.Bin\']
+  filter: ['$I*']
+  attack: [T1070.004]
+  parser: [art_recyclebin]
+
+- id: win_search_index
+  question: Which files existed that no longer do?
+  profiles: [full]
+  admin: true
+  paths: ['%programdata%\Microsoft\Search\Data\Applications\Windows\']
+  filter: [Windows.edb, 'Windows*.db', 'Windows*.db-wal', 'Windows*.db-shm', '*.jtx', 'edb*.log', '*.jrs', edb.chk]
+  attack: [T1070.004]
+  parser: [art_search_index]

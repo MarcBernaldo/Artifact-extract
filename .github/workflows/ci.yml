@@ -26,6 +26,17 @@ jobs:
           $text
           "```````n$text`n``````" >> $env:GITHUB_STEP_SUMMARY
 
+  # The list inside each script and docs/ARTIFACTS.md come from artifacts/, and say the same.
+  catalog:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with: { repository: MarcBernaldo/Artifact-Engine, ref: "${{ env.ENGINE }}", path: engine }
+      - run: |
+          python3 -m venv /tmp/venv && /tmp/venv/bin/pip -q install pyyaml
+          /tmp/venv/bin/python tools/build_catalog.py --check --engine engine
+
   shellcheck:
     runs-on: ubuntu-latest
     steps:
@@ -94,6 +105,9 @@ jobs:
       - name: NTFS reader
         shell: cmd
         run: ${{ matrix.engine }} -NoProfile -ExecutionPolicy Bypass -File tests\Test-NtfsReader.ps1
+      - name: Catalog
+        shell: cmd
+        run: ${{ matrix.engine }} -NoProfile -ExecutionPolicy Bypass -File tests\Test-Catalog.ps1
       - name: Collector
         shell: cmd
         run: ${{ matrix.engine }} -NoProfile -ExecutionPolicy Bypass -File tests\Test-Collector.ps1

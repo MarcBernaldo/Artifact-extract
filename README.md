@@ -47,13 +47,18 @@ Up to 0.3 the default was disk only; since 0.4 that is `-Disk` / `--disk`.
 | `-Volatile`    | `--volatile`  | live captures (processes, network, sessions)  | `volatile/` · `live_response/` |
 | `-Memory`      | `--memory`    | memory image *(stub in v1)*                    | `memory/`         |
 | `-All`         | `--all`       | disk + volatile + memory                      | all               |
-| `-Profile quick\|full`| `--profile`   | collection depth: `quick` (default) or `full` | —                 |
+| `-Profile <p>` | `--profile <p>` | `quick` (default), `full`, or on Windows a scenario: `ransomware`, `web`, `dc` | — |
 | `-Output <p>`  | `--output <p>`| destination root (default: `result/` beside the script) | —       |
 | `-Case <id>`, `-Operator <name>` | `--case`, `--operator` | recorded in `metadata.json` | — |
 | `-KeepFolder`  | `--keep-folder`| keep the uncompressed folder next to the archive | —              |
 | `-Vss`         | *(Windows only)* | also collect the key forensic set from every existing shadow copy | `VSS1/`, `VSS2/`… |
 
 Only the folders for selected categories are created.
+
+[**What is collected**](docs/ARTIFACTS.md) lists every file taken from the disk, the question it
+answers, and the Artifact Engine table that reads it. A scenario is `quick` plus what that kind of
+incident needs: `ransomware` adds server access records, the WMI repository and error reports;
+`web`, the IIS logs; `dc`, server access records. Whatever a scenario takes, `full` takes too.
 
 ### Final output — a single compressed file
 
@@ -208,12 +213,33 @@ process, from computing the hash to removing the exception, including what a has
 cover. The hash of the script that actually ran is kept in each collection's `metadata.json`
 (`collector_sha256`), to be compared with the approved one afterwards.
 
+## Adding an artifact
+
+What is collected is defined in [`artifacts/`](artifacts), one entry per artifact, and generated
+into both scripts, which stay self-contained:
+
+```yaml
+- id: win_prefetch
+  question: Which programs ran, when and how many times?
+  paths: ['%systemroot%\Prefetch\']      # ends in a separator: a folder, whole
+  filter: ['*.pf']
+  attack: [T1204]
+  parser: [art_prefetch]                 # null if nothing reads it yet
+```
+```sh
+python tools/build_catalog.py            # needs PyYAML; only where the tool is developed
+```
+
+Then run `tools/Get-ScriptHash.ps1 -Update`, since both scripts have changed. The fields are at the
+top of [`tools/build_catalog.py`](tools/build_catalog.py), which refuses what it does not understand.
+
 ## Tests
 
 The suites run without elevation and collect nothing from the machine:
 
 ```powershell
 powershell -File tests\Test-Collector.ps1
+powershell -File tests\Test-Catalog.ps1      # nothing collected before has been lost
 ```
 ```sh
 sh tests/test-collector.sh dash

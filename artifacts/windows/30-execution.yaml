@@ -1,0 +1,44 @@
+- id: win_srum
+  question: Which programs used the network, for how much and under which user?
+  admin: true
+  history: true
+  paths: ['%system32%\sru\']
+  attack: [T1041]
+  parser: [art_srum]
+
+- id: win_prefetch
+  question: Which programs ran, when and how many times?
+  paths: ['%systemroot%\Prefetch\']
+  filter: ['*.pf']
+  attack: [T1204]
+  parser: [art_prefetch]
+
+- id: win_pca
+  question: Which programs were started from Explorer? (Windows 11)
+  paths:
+    - '%systemroot%\AppCompat\pca\PcaAppLaunchDic.txt'
+    - '%systemroot%\AppCompat\pca\PcaGeneralDb0.txt'
+    - '%systemroot%\AppCompat\pca\PcaGeneralDb1.txt'
+  attack: [T1204]
+  parser: [art_pca, art_pca_general]
+
+- id: win_recentfilecache
+  question: Which programs ran recently? (Windows 7)
+  paths: ['%systemroot%\AppCompat\Programs\RecentFileCache.bcf']
+  attack: [T1204]
+  parser: [art_recentfilecache]
+
+- id: win_powershell_history
+  question: What did each user type in PowerShell?
+  paths: ['%user%\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt']
+  attack: [T1059.001]
+  parser: [art_consolehost]
+
+- id: win_error_reports
+  question: Which programs crashed, and from which path? Outlives the program itself.
+  profiles: [full, ransomware]
+  paths:
+    - '%programdata%\Microsoft\Windows\WER\ReportArchive\'
+    - '%programdata%\Microsoft\Windows\WER\ReportQueue\'
+  attack: [T1204]
+  parser: [art_wer]

@@ -182,6 +182,35 @@ MOVED="$T/moved"; export MOVED
 run clock
 check 'a change of the clock is recorded, once' eq "$(grep -c '"action":"clock_change"' "$M")" 1
 
+echo 'Catalog'
+# What the disk module asks for, with everything that touches a disk replaced, against what
+# version 0.4 asked for before the list became a catalog. More is fine, less is not.
+HOMES="$T/homes"; mkdir -p "$HOMES/one/.ssh" "$HOMES/t[w]o"; : > "$HOMES/one/.ssh/id.pub"; : > "$HOMES/t[w]o/.bashrc"
+# shellcheck disable=SC2016  # expanded by the generated script
+{
+    sed -n '/^catalog() {/,/^}/p; /^collect_entry() {/,/^}/p; /^collect_disk() {/,/^}/p' "$COLLECTOR" |
+        sed 's#in /root /home/\*#in "$HOMES"/*#'
+    cat <<'REQUESTS'
+log() { :; }
+manifest() { :; }
+reachable() { :; }
+have() { false; }
+copy_journal() { echo journal; }
+copy_artifact() { echo "file $1"; cat >/dev/null; }     # as greedy as a command can be
+copy_tree() { d=$1; n=$2; shift 2; echo "tree $d $n $*"; }
+OUT_ROOT=/nonexistent; PROFILE=quick
+for IS_ROOT in 1 0; do collect_disk </dev/null | sed "s/^/root=$IS_ROOT | /; s/ *\$//"; done
+REQUESTS
+} > "$T/requests.sh"
+export HOMES
+# shellcheck disable=SC2086
+$SH_UNDER_TEST "$T/requests.sh" | sed "s#$HOMES/one#HOME#" | sort > "$T/asked"
+sort "$HERE/baseline/linux.txt" > "$T/wanted"
+_lost=$(grep -vxF -f "$T/asked" "$T/wanted")
+check 'nothing that version 0.4 collected is missing' eq "$_lost" ''
+echo "        $(grep -v 'homes/t\[w\]o' "$T/asked" | grep -vcxF -f "$T/wanted") request(s) since then"
+check 'a home with pattern characters in its name is taken literally' has "$T/asked" 'file .*/t\[w\]o/.bashrc'
+
 echo 'Archive verification'
 # shellcheck disable=SC2016  # expanded by the generated script
 build "copy_artifact '$S/regular'"' ; verify_archive() { _why="tampered"; return 1; }' "$T/bad-artifact-extract.sh"

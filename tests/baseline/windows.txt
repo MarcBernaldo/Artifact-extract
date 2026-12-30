@@ -1,0 +1,444 @@
+elevated=True snapshot=True quick | file C:\Users\ana\AppData\Local\Microsoft\Windows\UsrClass.dat
+elevated=True snapshot=True quick | file C:\Users\ana\AppData\Local\Microsoft\Windows\UsrClass.dat.LOG1
+elevated=True snapshot=True quick | file C:\Users\ana\AppData\Local\Microsoft\Windows\UsrClass.dat.LOG2
+elevated=True snapshot=True quick | file C:\Users\ana\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt
+elevated=True snapshot=True quick | file C:\Users\ana\NTUSER.DAT
+elevated=True snapshot=True quick | file C:\Users\ana\NTUSER.DAT.LOG1
+elevated=True snapshot=True quick | file C:\Users\ana\NTUSER.DAT.LOG2
+elevated=True snapshot=True quick | file C:\Windows\AppCompat\pca\PcaAppLaunchDic.txt
+elevated=True snapshot=True quick | file C:\Windows\AppCompat\pca\PcaGeneralDb0.txt
+elevated=True snapshot=True quick | file C:\Windows\AppCompat\pca\PcaGeneralDb1.txt
+elevated=True snapshot=True quick | file C:\Windows\AppCompat\Programs\Amcache.hve
+elevated=True snapshot=True quick | file C:\Windows\AppCompat\Programs\Amcache.hve.LOG1
+elevated=True snapshot=True quick | file C:\Windows\AppCompat\Programs\Amcache.hve.LOG2
+elevated=True snapshot=True quick | file C:\Windows\AppCompat\Programs\RecentFileCache.bcf
+elevated=True snapshot=True quick | file C:\Windows\System32\config\DEFAULT
+elevated=True snapshot=True quick | file C:\Windows\System32\config\DEFAULT.LOG1
+elevated=True snapshot=True quick | file C:\Windows\System32\config\DEFAULT.LOG2
+elevated=True snapshot=True quick | file C:\Windows\System32\config\SAM
+elevated=True snapshot=True quick | file C:\Windows\System32\config\SAM.LOG1
+elevated=True snapshot=True quick | file C:\Windows\System32\config\SAM.LOG2
+elevated=True snapshot=True quick | file C:\Windows\System32\config\SECURITY
+elevated=True snapshot=True quick | file C:\Windows\System32\config\SECURITY.LOG1
+elevated=True snapshot=True quick | file C:\Windows\System32\config\SECURITY.LOG2
+elevated=True snapshot=True quick | file C:\Windows\System32\config\SOFTWARE
+elevated=True snapshot=True quick | file C:\Windows\System32\config\SOFTWARE.LOG1
+elevated=True snapshot=True quick | file C:\Windows\System32\config\SOFTWARE.LOG2
+elevated=True snapshot=True quick | file C:\Windows\System32\config\SYSTEM
+elevated=True snapshot=True quick | file C:\Windows\System32\config\SYSTEM.LOG1
+elevated=True snapshot=True quick | file C:\Windows\System32\config\SYSTEM.LOG2
+elevated=True snapshot=True quick | file C:\Windows\System32\drivers\etc\hosts
+elevated=True snapshot=True quick | file D:\ben\AppData\Local\Microsoft\Windows\UsrClass.dat
+elevated=True snapshot=True quick | file D:\ben\AppData\Local\Microsoft\Windows\UsrClass.dat.LOG1
+elevated=True snapshot=True quick | file D:\ben\AppData\Local\Microsoft\Windows\UsrClass.dat.LOG2
+elevated=True snapshot=True quick | file D:\ben\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt
+elevated=True snapshot=True quick | file D:\ben\NTUSER.DAT
+elevated=True snapshot=True quick | file D:\ben\NTUSER.DAT.LOG1
+elevated=True snapshot=True quick | file D:\ben\NTUSER.DAT.LOG2
+elevated=True snapshot=True quick | save system hives
+elevated=True snapshot=True quick | tree C:\$Recycle.Bin $I*
+elevated=True snapshot=True quick | tree C:\ProgramData\Microsoft\Network\Downloader *
+elevated=True snapshot=True quick | tree C:\ProgramData\Microsoft\Windows Defender\Scans\History\Service *
+elevated=True snapshot=True quick | tree C:\ProgramData\Microsoft\Windows Defender\Support MPLog-*
+elevated=True snapshot=True quick | tree C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup *
+elevated=True snapshot=True quick | tree C:\Users\ana\AppData\Local\ConnectedDevicesPlatform ActivitiesCache.db
+elevated=True snapshot=True quick | tree C:\Users\ana\AppData\Local\ConnectedDevicesPlatform ActivitiesCache.db-shm
+elevated=True snapshot=True quick | tree C:\Users\ana\AppData\Local\ConnectedDevicesPlatform ActivitiesCache.db-wal
+elevated=True snapshot=True quick | tree C:\Users\ana\AppData\Local\Google\Chrome\User Data History
+elevated=True snapshot=True quick | tree C:\Users\ana\AppData\Local\Google\Chrome\User Data History-journal
+elevated=True snapshot=True quick | tree C:\Users\ana\AppData\Local\Google\Chrome\User Data History-shm
+elevated=True snapshot=True quick | tree C:\Users\ana\AppData\Local\Google\Chrome\User Data History-wal
+elevated=True snapshot=True quick | tree C:\Users\ana\AppData\Local\Microsoft\Edge\User Data History
+elevated=True snapshot=True quick | tree C:\Users\ana\AppData\Local\Microsoft\Edge\User Data History-journal
+elevated=True snapshot=True quick | tree C:\Users\ana\AppData\Local\Microsoft\Edge\User Data History-shm
+elevated=True snapshot=True quick | tree C:\Users\ana\AppData\Local\Microsoft\Edge\User Data History-wal
+elevated=True snapshot=True quick | tree C:\Users\ana\AppData\Local\Microsoft\Terminal Server Client\Cache *
+elevated=True snapshot=True quick | tree C:\Users\ana\AppData\Local\Microsoft\Windows\WebCache *
+elevated=True snapshot=True quick | tree C:\Users\ana\AppData\Roaming\Microsoft\Windows\Recent *
+elevated=True snapshot=True quick | tree C:\Users\ana\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup *
+elevated=True snapshot=True quick | tree C:\Users\ana\AppData\Roaming\Mozilla\Firefox\Profiles places.sqlite
+elevated=True snapshot=True quick | tree C:\Users\ana\AppData\Roaming\Mozilla\Firefox\Profiles places.sqlite-shm
+elevated=True snapshot=True quick | tree C:\Users\ana\AppData\Roaming\Mozilla\Firefox\Profiles places.sqlite-wal
+elevated=True snapshot=True quick | tree C:\Windows\INF setupapi*.log
+elevated=True snapshot=True quick | tree C:\Windows\Prefetch *.pf
+elevated=True snapshot=True quick | tree C:\Windows\System32\config\RegBack *
+elevated=True snapshot=True quick | tree C:\Windows\System32\LogFiles\Firewall *
+elevated=True snapshot=True quick | tree C:\Windows\System32\sru *
+elevated=True snapshot=True quick | tree C:\Windows\System32\Tasks *
+elevated=True snapshot=True quick | tree C:\Windows\System32\winevt\Logs *.evtx
+elevated=True snapshot=True quick | tree C:\Windows\SysWOW64\Tasks *
+elevated=True snapshot=True quick | tree C:\Windows\Tasks *.job
+elevated=True snapshot=True quick | tree D:\$Recycle.Bin $I*
+elevated=True snapshot=True quick | tree D:\ben\AppData\Local\ConnectedDevicesPlatform ActivitiesCache.db
+elevated=True snapshot=True quick | tree D:\ben\AppData\Local\ConnectedDevicesPlatform ActivitiesCache.db-shm
+elevated=True snapshot=True quick | tree D:\ben\AppData\Local\ConnectedDevicesPlatform ActivitiesCache.db-wal
+elevated=True snapshot=True quick | tree D:\ben\AppData\Local\Google\Chrome\User Data History
+elevated=True snapshot=True quick | tree D:\ben\AppData\Local\Google\Chrome\User Data History-journal
+elevated=True snapshot=True quick | tree D:\ben\AppData\Local\Google\Chrome\User Data History-shm
+elevated=True snapshot=True quick | tree D:\ben\AppData\Local\Google\Chrome\User Data History-wal
+elevated=True snapshot=True quick | tree D:\ben\AppData\Local\Microsoft\Edge\User Data History
+elevated=True snapshot=True quick | tree D:\ben\AppData\Local\Microsoft\Edge\User Data History-journal
+elevated=True snapshot=True quick | tree D:\ben\AppData\Local\Microsoft\Edge\User Data History-shm
+elevated=True snapshot=True quick | tree D:\ben\AppData\Local\Microsoft\Edge\User Data History-wal
+elevated=True snapshot=True quick | tree D:\ben\AppData\Local\Microsoft\Terminal Server Client\Cache *
+elevated=True snapshot=True quick | tree D:\ben\AppData\Local\Microsoft\Windows\WebCache *
+elevated=True snapshot=True quick | tree D:\ben\AppData\Roaming\Microsoft\Windows\Recent *
+elevated=True snapshot=True quick | tree D:\ben\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup *
+elevated=True snapshot=True quick | tree D:\ben\AppData\Roaming\Mozilla\Firefox\Profiles places.sqlite
+elevated=True snapshot=True quick | tree D:\ben\AppData\Roaming\Mozilla\Firefox\Profiles places.sqlite-shm
+elevated=True snapshot=True quick | tree D:\ben\AppData\Roaming\Mozilla\Firefox\Profiles places.sqlite-wal
+elevated=True snapshot=True full | file C:\Users\ana\AppData\Local\Microsoft\Windows\UsrClass.dat
+elevated=True snapshot=True full | file C:\Users\ana\AppData\Local\Microsoft\Windows\UsrClass.dat.LOG1
+elevated=True snapshot=True full | file C:\Users\ana\AppData\Local\Microsoft\Windows\UsrClass.dat.LOG2
+elevated=True snapshot=True full | file C:\Users\ana\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt
+elevated=True snapshot=True full | file C:\Users\ana\NTUSER.DAT
+elevated=True snapshot=True full | file C:\Users\ana\NTUSER.DAT.LOG1
+elevated=True snapshot=True full | file C:\Users\ana\NTUSER.DAT.LOG2
+elevated=True snapshot=True full | file C:\Windows\AppCompat\pca\PcaAppLaunchDic.txt
+elevated=True snapshot=True full | file C:\Windows\AppCompat\pca\PcaGeneralDb0.txt
+elevated=True snapshot=True full | file C:\Windows\AppCompat\pca\PcaGeneralDb1.txt
+elevated=True snapshot=True full | file C:\Windows\AppCompat\Programs\Amcache.hve
+elevated=True snapshot=True full | file C:\Windows\AppCompat\Programs\Amcache.hve.LOG1
+elevated=True snapshot=True full | file C:\Windows\AppCompat\Programs\Amcache.hve.LOG2
+elevated=True snapshot=True full | file C:\Windows\AppCompat\Programs\RecentFileCache.bcf
+elevated=True snapshot=True full | file C:\Windows\System32\config\DEFAULT
+elevated=True snapshot=True full | file C:\Windows\System32\config\DEFAULT.LOG1
+elevated=True snapshot=True full | file C:\Windows\System32\config\DEFAULT.LOG2
+elevated=True snapshot=True full | file C:\Windows\System32\config\SAM
+elevated=True snapshot=True full | file C:\Windows\System32\config\SAM.LOG1
+elevated=True snapshot=True full | file C:\Windows\System32\config\SAM.LOG2
+elevated=True snapshot=True full | file C:\Windows\System32\config\SECURITY
+elevated=True snapshot=True full | file C:\Windows\System32\config\SECURITY.LOG1
+elevated=True snapshot=True full | file C:\Windows\System32\config\SECURITY.LOG2
+elevated=True snapshot=True full | file C:\Windows\System32\config\SOFTWARE
+elevated=True snapshot=True full | file C:\Windows\System32\config\SOFTWARE.LOG1
+elevated=True snapshot=True full | file C:\Windows\System32\config\SOFTWARE.LOG2
+elevated=True snapshot=True full | file C:\Windows\System32\config\SYSTEM
+elevated=True snapshot=True full | file C:\Windows\System32\config\SYSTEM.LOG1
+elevated=True snapshot=True full | file C:\Windows\System32\config\SYSTEM.LOG2
+elevated=True snapshot=True full | file C:\Windows\System32\drivers\etc\hosts
+elevated=True snapshot=True full | file D:\ben\AppData\Local\Microsoft\Windows\UsrClass.dat
+elevated=True snapshot=True full | file D:\ben\AppData\Local\Microsoft\Windows\UsrClass.dat.LOG1
+elevated=True snapshot=True full | file D:\ben\AppData\Local\Microsoft\Windows\UsrClass.dat.LOG2
+elevated=True snapshot=True full | file D:\ben\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt
+elevated=True snapshot=True full | file D:\ben\NTUSER.DAT
+elevated=True snapshot=True full | file D:\ben\NTUSER.DAT.LOG1
+elevated=True snapshot=True full | file D:\ben\NTUSER.DAT.LOG2
+elevated=True snapshot=True full | save system hives
+elevated=True snapshot=True full | tree C:\$Recycle.Bin $I*
+elevated=True snapshot=True full | tree C:\inetpub\logs\LogFiles *
+elevated=True snapshot=True full | tree C:\ProgramData\Microsoft\Network\Downloader *
+elevated=True snapshot=True full | tree C:\ProgramData\Microsoft\Search\Data\Applications\Windows *.jrs
+elevated=True snapshot=True full | tree C:\ProgramData\Microsoft\Search\Data\Applications\Windows *.jtx
+elevated=True snapshot=True full | tree C:\ProgramData\Microsoft\Search\Data\Applications\Windows edb*.log
+elevated=True snapshot=True full | tree C:\ProgramData\Microsoft\Search\Data\Applications\Windows edb.chk
+elevated=True snapshot=True full | tree C:\ProgramData\Microsoft\Search\Data\Applications\Windows Windows*.db
+elevated=True snapshot=True full | tree C:\ProgramData\Microsoft\Search\Data\Applications\Windows Windows*.db-shm
+elevated=True snapshot=True full | tree C:\ProgramData\Microsoft\Search\Data\Applications\Windows Windows*.db-wal
+elevated=True snapshot=True full | tree C:\ProgramData\Microsoft\Search\Data\Applications\Windows Windows.edb
+elevated=True snapshot=True full | tree C:\ProgramData\Microsoft\Windows Defender\Scans\History\Service *
+elevated=True snapshot=True full | tree C:\ProgramData\Microsoft\Windows Defender\Support MPLog-*
+elevated=True snapshot=True full | tree C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup *
+elevated=True snapshot=True full | tree C:\ProgramData\Microsoft\Windows\WER\ReportArchive *
+elevated=True snapshot=True full | tree C:\ProgramData\Microsoft\Windows\WER\ReportQueue *
+elevated=True snapshot=True full | tree C:\Users\ana\AppData\Local\ConnectedDevicesPlatform ActivitiesCache.db
+elevated=True snapshot=True full | tree C:\Users\ana\AppData\Local\ConnectedDevicesPlatform ActivitiesCache.db-shm
+elevated=True snapshot=True full | tree C:\Users\ana\AppData\Local\ConnectedDevicesPlatform ActivitiesCache.db-wal
+elevated=True snapshot=True full | tree C:\Users\ana\AppData\Local\Google\Chrome\User Data History
+elevated=True snapshot=True full | tree C:\Users\ana\AppData\Local\Google\Chrome\User Data History-journal
+elevated=True snapshot=True full | tree C:\Users\ana\AppData\Local\Google\Chrome\User Data History-shm
+elevated=True snapshot=True full | tree C:\Users\ana\AppData\Local\Google\Chrome\User Data History-wal
+elevated=True snapshot=True full | tree C:\Users\ana\AppData\Local\Microsoft\Edge\User Data History
+elevated=True snapshot=True full | tree C:\Users\ana\AppData\Local\Microsoft\Edge\User Data History-journal
+elevated=True snapshot=True full | tree C:\Users\ana\AppData\Local\Microsoft\Edge\User Data History-shm
+elevated=True snapshot=True full | tree C:\Users\ana\AppData\Local\Microsoft\Edge\User Data History-wal
+elevated=True snapshot=True full | tree C:\Users\ana\AppData\Local\Microsoft\Terminal Server Client\Cache *
+elevated=True snapshot=True full | tree C:\Users\ana\AppData\Local\Microsoft\Windows\WebCache *
+elevated=True snapshot=True full | tree C:\Users\ana\AppData\Roaming\Microsoft\Windows\Recent *
+elevated=True snapshot=True full | tree C:\Users\ana\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup *
+elevated=True snapshot=True full | tree C:\Users\ana\AppData\Roaming\Mozilla\Firefox\Profiles places.sqlite
+elevated=True snapshot=True full | tree C:\Users\ana\AppData\Roaming\Mozilla\Firefox\Profiles places.sqlite-shm
+elevated=True snapshot=True full | tree C:\Users\ana\AppData\Roaming\Mozilla\Firefox\Profiles places.sqlite-wal
+elevated=True snapshot=True full | tree C:\Windows\INF setupapi*.log
+elevated=True snapshot=True full | tree C:\Windows\Prefetch *.pf
+elevated=True snapshot=True full | tree C:\Windows\System32\config\RegBack *
+elevated=True snapshot=True full | tree C:\Windows\System32\LogFiles\Firewall *
+elevated=True snapshot=True full | tree C:\Windows\System32\LogFiles\Sum *
+elevated=True snapshot=True full | tree C:\Windows\System32\sru *
+elevated=True snapshot=True full | tree C:\Windows\System32\Tasks *
+elevated=True snapshot=True full | tree C:\Windows\System32\wbem\Repository *
+elevated=True snapshot=True full | tree C:\Windows\System32\winevt\Logs *.evtx
+elevated=True snapshot=True full | tree C:\Windows\SysWOW64\Tasks *
+elevated=True snapshot=True full | tree C:\Windows\Tasks *.job
+elevated=True snapshot=True full | tree D:\$Recycle.Bin $I*
+elevated=True snapshot=True full | tree D:\ben\AppData\Local\ConnectedDevicesPlatform ActivitiesCache.db
+elevated=True snapshot=True full | tree D:\ben\AppData\Local\ConnectedDevicesPlatform ActivitiesCache.db-shm
+elevated=True snapshot=True full | tree D:\ben\AppData\Local\ConnectedDevicesPlatform ActivitiesCache.db-wal
+elevated=True snapshot=True full | tree D:\ben\AppData\Local\Google\Chrome\User Data History
+elevated=True snapshot=True full | tree D:\ben\AppData\Local\Google\Chrome\User Data History-journal
+elevated=True snapshot=True full | tree D:\ben\AppData\Local\Google\Chrome\User Data History-shm
+elevated=True snapshot=True full | tree D:\ben\AppData\Local\Google\Chrome\User Data History-wal
+elevated=True snapshot=True full | tree D:\ben\AppData\Local\Microsoft\Edge\User Data History
+elevated=True snapshot=True full | tree D:\ben\AppData\Local\Microsoft\Edge\User Data History-journal
+elevated=True snapshot=True full | tree D:\ben\AppData\Local\Microsoft\Edge\User Data History-shm
+elevated=True snapshot=True full | tree D:\ben\AppData\Local\Microsoft\Edge\User Data History-wal
+elevated=True snapshot=True full | tree D:\ben\AppData\Local\Microsoft\Terminal Server Client\Cache *
+elevated=True snapshot=True full | tree D:\ben\AppData\Local\Microsoft\Windows\WebCache *
+elevated=True snapshot=True full | tree D:\ben\AppData\Roaming\Microsoft\Windows\Recent *
+elevated=True snapshot=True full | tree D:\ben\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup *
+elevated=True snapshot=True full | tree D:\ben\AppData\Roaming\Mozilla\Firefox\Profiles places.sqlite
+elevated=True snapshot=True full | tree D:\ben\AppData\Roaming\Mozilla\Firefox\Profiles places.sqlite-shm
+elevated=True snapshot=True full | tree D:\ben\AppData\Roaming\Mozilla\Firefox\Profiles places.sqlite-wal
+elevated=True snapshot=False quick | export C:\Windows\System32\winevt\Logs
+elevated=True snapshot=False quick | file C:\Users\ana\AppData\Local\Microsoft\Windows\UsrClass.dat
+elevated=True snapshot=False quick | file C:\Users\ana\AppData\Local\Microsoft\Windows\UsrClass.dat.LOG1
+elevated=True snapshot=False quick | file C:\Users\ana\AppData\Local\Microsoft\Windows\UsrClass.dat.LOG2
+elevated=True snapshot=False quick | file C:\Users\ana\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt
+elevated=True snapshot=False quick | file C:\Users\ana\NTUSER.DAT
+elevated=True snapshot=False quick | file C:\Users\ana\NTUSER.DAT.LOG1
+elevated=True snapshot=False quick | file C:\Users\ana\NTUSER.DAT.LOG2
+elevated=True snapshot=False quick | file C:\Windows\AppCompat\pca\PcaAppLaunchDic.txt
+elevated=True snapshot=False quick | file C:\Windows\AppCompat\pca\PcaGeneralDb0.txt
+elevated=True snapshot=False quick | file C:\Windows\AppCompat\pca\PcaGeneralDb1.txt
+elevated=True snapshot=False quick | file C:\Windows\AppCompat\Programs\Amcache.hve
+elevated=True snapshot=False quick | file C:\Windows\AppCompat\Programs\Amcache.hve.LOG1
+elevated=True snapshot=False quick | file C:\Windows\AppCompat\Programs\Amcache.hve.LOG2
+elevated=True snapshot=False quick | file C:\Windows\AppCompat\Programs\RecentFileCache.bcf
+elevated=True snapshot=False quick | file C:\Windows\System32\drivers\etc\hosts
+elevated=True snapshot=False quick | file D:\ben\AppData\Local\Microsoft\Windows\UsrClass.dat
+elevated=True snapshot=False quick | file D:\ben\AppData\Local\Microsoft\Windows\UsrClass.dat.LOG1
+elevated=True snapshot=False quick | file D:\ben\AppData\Local\Microsoft\Windows\UsrClass.dat.LOG2
+elevated=True snapshot=False quick | file D:\ben\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt
+elevated=True snapshot=False quick | file D:\ben\NTUSER.DAT
+elevated=True snapshot=False quick | file D:\ben\NTUSER.DAT.LOG1
+elevated=True snapshot=False quick | file D:\ben\NTUSER.DAT.LOG2
+elevated=True snapshot=False quick | save system hives
+elevated=True snapshot=False quick | save user hives
+elevated=True snapshot=False quick | tree C:\$Recycle.Bin $I*
+elevated=True snapshot=False quick | tree C:\ProgramData\Microsoft\Network\Downloader *
+elevated=True snapshot=False quick | tree C:\ProgramData\Microsoft\Windows Defender\Scans\History\Service *
+elevated=True snapshot=False quick | tree C:\ProgramData\Microsoft\Windows Defender\Support MPLog-*
+elevated=True snapshot=False quick | tree C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup *
+elevated=True snapshot=False quick | tree C:\Users\ana\AppData\Local\ConnectedDevicesPlatform ActivitiesCache.db
+elevated=True snapshot=False quick | tree C:\Users\ana\AppData\Local\ConnectedDevicesPlatform ActivitiesCache.db-shm
+elevated=True snapshot=False quick | tree C:\Users\ana\AppData\Local\ConnectedDevicesPlatform ActivitiesCache.db-wal
+elevated=True snapshot=False quick | tree C:\Users\ana\AppData\Local\Google\Chrome\User Data History
+elevated=True snapshot=False quick | tree C:\Users\ana\AppData\Local\Google\Chrome\User Data History-journal
+elevated=True snapshot=False quick | tree C:\Users\ana\AppData\Local\Google\Chrome\User Data History-shm
+elevated=True snapshot=False quick | tree C:\Users\ana\AppData\Local\Google\Chrome\User Data History-wal
+elevated=True snapshot=False quick | tree C:\Users\ana\AppData\Local\Microsoft\Edge\User Data History
+elevated=True snapshot=False quick | tree C:\Users\ana\AppData\Local\Microsoft\Edge\User Data History-journal
+elevated=True snapshot=False quick | tree C:\Users\ana\AppData\Local\Microsoft\Edge\User Data History-shm
+elevated=True snapshot=False quick | tree C:\Users\ana\AppData\Local\Microsoft\Edge\User Data History-wal
+elevated=True snapshot=False quick | tree C:\Users\ana\AppData\Local\Microsoft\Terminal Server Client\Cache *
+elevated=True snapshot=False quick | tree C:\Users\ana\AppData\Local\Microsoft\Windows\WebCache *
+elevated=True snapshot=False quick | tree C:\Users\ana\AppData\Roaming\Microsoft\Windows\Recent *
+elevated=True snapshot=False quick | tree C:\Users\ana\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup *
+elevated=True snapshot=False quick | tree C:\Users\ana\AppData\Roaming\Mozilla\Firefox\Profiles places.sqlite
+elevated=True snapshot=False quick | tree C:\Users\ana\AppData\Roaming\Mozilla\Firefox\Profiles places.sqlite-shm
+elevated=True snapshot=False quick | tree C:\Users\ana\AppData\Roaming\Mozilla\Firefox\Profiles places.sqlite-wal
+elevated=True snapshot=False quick | tree C:\Windows\INF setupapi*.log
+elevated=True snapshot=False quick | tree C:\Windows\Prefetch *.pf
+elevated=True snapshot=False quick | tree C:\Windows\System32\config\RegBack *
+elevated=True snapshot=False quick | tree C:\Windows\System32\LogFiles\Firewall *
+elevated=True snapshot=False quick | tree C:\Windows\System32\sru *
+elevated=True snapshot=False quick | tree C:\Windows\System32\Tasks *
+elevated=True snapshot=False quick | tree C:\Windows\SysWOW64\Tasks *
+elevated=True snapshot=False quick | tree C:\Windows\Tasks *.job
+elevated=True snapshot=False quick | tree D:\$Recycle.Bin $I*
+elevated=True snapshot=False quick | tree D:\ben\AppData\Local\ConnectedDevicesPlatform ActivitiesCache.db
+elevated=True snapshot=False quick | tree D:\ben\AppData\Local\ConnectedDevicesPlatform ActivitiesCache.db-shm
+elevated=True snapshot=False quick | tree D:\ben\AppData\Local\ConnectedDevicesPlatform ActivitiesCache.db-wal
+elevated=True snapshot=False quick | tree D:\ben\AppData\Local\Google\Chrome\User Data History
+elevated=True snapshot=False quick | tree D:\ben\AppData\Local\Google\Chrome\User Data History-journal
+elevated=True snapshot=False quick | tree D:\ben\AppData\Local\Google\Chrome\User Data History-shm
+elevated=True snapshot=False quick | tree D:\ben\AppData\Local\Google\Chrome\User Data History-wal
+elevated=True snapshot=False quick | tree D:\ben\AppData\Local\Microsoft\Edge\User Data History
+elevated=True snapshot=False quick | tree D:\ben\AppData\Local\Microsoft\Edge\User Data History-journal
+elevated=True snapshot=False quick | tree D:\ben\AppData\Local\Microsoft\Edge\User Data History-shm
+elevated=True snapshot=False quick | tree D:\ben\AppData\Local\Microsoft\Edge\User Data History-wal
+elevated=True snapshot=False quick | tree D:\ben\AppData\Local\Microsoft\Terminal Server Client\Cache *
+elevated=True snapshot=False quick | tree D:\ben\AppData\Local\Microsoft\Windows\WebCache *
+elevated=True snapshot=False quick | tree D:\ben\AppData\Roaming\Microsoft\Windows\Recent *
+elevated=True snapshot=False quick | tree D:\ben\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup *
+elevated=True snapshot=False quick | tree D:\ben\AppData\Roaming\Mozilla\Firefox\Profiles places.sqlite
+elevated=True snapshot=False quick | tree D:\ben\AppData\Roaming\Mozilla\Firefox\Profiles places.sqlite-shm
+elevated=True snapshot=False quick | tree D:\ben\AppData\Roaming\Mozilla\Firefox\Profiles places.sqlite-wal
+elevated=True snapshot=False full | export C:\Windows\System32\winevt\Logs
+elevated=True snapshot=False full | file C:\Users\ana\AppData\Local\Microsoft\Windows\UsrClass.dat
+elevated=True snapshot=False full | file C:\Users\ana\AppData\Local\Microsoft\Windows\UsrClass.dat.LOG1
+elevated=True snapshot=False full | file C:\Users\ana\AppData\Local\Microsoft\Windows\UsrClass.dat.LOG2
+elevated=True snapshot=False full | file C:\Users\ana\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt
+elevated=True snapshot=False full | file C:\Users\ana\NTUSER.DAT
+elevated=True snapshot=False full | file C:\Users\ana\NTUSER.DAT.LOG1
+elevated=True snapshot=False full | file C:\Users\ana\NTUSER.DAT.LOG2
+elevated=True snapshot=False full | file C:\Windows\AppCompat\pca\PcaAppLaunchDic.txt
+elevated=True snapshot=False full | file C:\Windows\AppCompat\pca\PcaGeneralDb0.txt
+elevated=True snapshot=False full | file C:\Windows\AppCompat\pca\PcaGeneralDb1.txt
+elevated=True snapshot=False full | file C:\Windows\AppCompat\Programs\Amcache.hve
+elevated=True snapshot=False full | file C:\Windows\AppCompat\Programs\Amcache.hve.LOG1
+elevated=True snapshot=False full | file C:\Windows\AppCompat\Programs\Amcache.hve.LOG2
+elevated=True snapshot=False full | file C:\Windows\AppCompat\Programs\RecentFileCache.bcf
+elevated=True snapshot=False full | file C:\Windows\System32\drivers\etc\hosts
+elevated=True snapshot=False full | file D:\ben\AppData\Local\Microsoft\Windows\UsrClass.dat
+elevated=True snapshot=False full | file D:\ben\AppData\Local\Microsoft\Windows\UsrClass.dat.LOG1
+elevated=True snapshot=False full | file D:\ben\AppData\Local\Microsoft\Windows\UsrClass.dat.LOG2
+elevated=True snapshot=False full | file D:\ben\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt
+elevated=True snapshot=False full | file D:\ben\NTUSER.DAT
+elevated=True snapshot=False full | file D:\ben\NTUSER.DAT.LOG1
+elevated=True snapshot=False full | file D:\ben\NTUSER.DAT.LOG2
+elevated=True snapshot=False full | save system hives
+elevated=True snapshot=False full | save user hives
+elevated=True snapshot=False full | tree C:\$Recycle.Bin $I*
+elevated=True snapshot=False full | tree C:\inetpub\logs\LogFiles *
+elevated=True snapshot=False full | tree C:\ProgramData\Microsoft\Network\Downloader *
+elevated=True snapshot=False full | tree C:\ProgramData\Microsoft\Search\Data\Applications\Windows *.jrs
+elevated=True snapshot=False full | tree C:\ProgramData\Microsoft\Search\Data\Applications\Windows *.jtx
+elevated=True snapshot=False full | tree C:\ProgramData\Microsoft\Search\Data\Applications\Windows edb*.log
+elevated=True snapshot=False full | tree C:\ProgramData\Microsoft\Search\Data\Applications\Windows edb.chk
+elevated=True snapshot=False full | tree C:\ProgramData\Microsoft\Search\Data\Applications\Windows Windows*.db
+elevated=True snapshot=False full | tree C:\ProgramData\Microsoft\Search\Data\Applications\Windows Windows*.db-shm
+elevated=True snapshot=False full | tree C:\ProgramData\Microsoft\Search\Data\Applications\Windows Windows*.db-wal
+elevated=True snapshot=False full | tree C:\ProgramData\Microsoft\Search\Data\Applications\Windows Windows.edb
+elevated=True snapshot=False full | tree C:\ProgramData\Microsoft\Windows Defender\Scans\History\Service *
+elevated=True snapshot=False full | tree C:\ProgramData\Microsoft\Windows Defender\Support MPLog-*
+elevated=True snapshot=False full | tree C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup *
+elevated=True snapshot=False full | tree C:\ProgramData\Microsoft\Windows\WER\ReportArchive *
+elevated=True snapshot=False full | tree C:\ProgramData\Microsoft\Windows\WER\ReportQueue *
+elevated=True snapshot=False full | tree C:\Users\ana\AppData\Local\ConnectedDevicesPlatform ActivitiesCache.db
+elevated=True snapshot=False full | tree C:\Users\ana\AppData\Local\ConnectedDevicesPlatform ActivitiesCache.db-shm
+elevated=True snapshot=False full | tree C:\Users\ana\AppData\Local\ConnectedDevicesPlatform ActivitiesCache.db-wal
+elevated=True snapshot=False full | tree C:\Users\ana\AppData\Local\Google\Chrome\User Data History
+elevated=True snapshot=False full | tree C:\Users\ana\AppData\Local\Google\Chrome\User Data History-journal
+elevated=True snapshot=False full | tree C:\Users\ana\AppData\Local\Google\Chrome\User Data History-shm
+elevated=True snapshot=False full | tree C:\Users\ana\AppData\Local\Google\Chrome\User Data History-wal
+elevated=True snapshot=False full | tree C:\Users\ana\AppData\Local\Microsoft\Edge\User Data History
+elevated=True snapshot=False full | tree C:\Users\ana\AppData\Local\Microsoft\Edge\User Data History-journal
+elevated=True snapshot=False full | tree C:\Users\ana\AppData\Local\Microsoft\Edge\User Data History-shm
+elevated=True snapshot=False full | tree C:\Users\ana\AppData\Local\Microsoft\Edge\User Data History-wal
+elevated=True snapshot=False full | tree C:\Users\ana\AppData\Local\Microsoft\Terminal Server Client\Cache *
+elevated=True snapshot=False full | tree C:\Users\ana\AppData\Local\Microsoft\Windows\WebCache *
+elevated=True snapshot=False full | tree C:\Users\ana\AppData\Roaming\Microsoft\Windows\Recent *
+elevated=True snapshot=False full | tree C:\Users\ana\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup *
+elevated=True snapshot=False full | tree C:\Users\ana\AppData\Roaming\Mozilla\Firefox\Profiles places.sqlite
+elevated=True snapshot=False full | tree C:\Users\ana\AppData\Roaming\Mozilla\Firefox\Profiles places.sqlite-shm
+elevated=True snapshot=False full | tree C:\Users\ana\AppData\Roaming\Mozilla\Firefox\Profiles places.sqlite-wal
+elevated=True snapshot=False full | tree C:\Windows\INF setupapi*.log
+elevated=True snapshot=False full | tree C:\Windows\Prefetch *.pf
+elevated=True snapshot=False full | tree C:\Windows\System32\config\RegBack *
+elevated=True snapshot=False full | tree C:\Windows\System32\LogFiles\Firewall *
+elevated=True snapshot=False full | tree C:\Windows\System32\LogFiles\Sum *
+elevated=True snapshot=False full | tree C:\Windows\System32\sru *
+elevated=True snapshot=False full | tree C:\Windows\System32\Tasks *
+elevated=True snapshot=False full | tree C:\Windows\System32\wbem\Repository *
+elevated=True snapshot=False full | tree C:\Windows\SysWOW64\Tasks *
+elevated=True snapshot=False full | tree C:\Windows\Tasks *.job
+elevated=True snapshot=False full | tree D:\$Recycle.Bin $I*
+elevated=True snapshot=False full | tree D:\ben\AppData\Local\ConnectedDevicesPlatform ActivitiesCache.db
+elevated=True snapshot=False full | tree D:\ben\AppData\Local\ConnectedDevicesPlatform ActivitiesCache.db-shm
+elevated=True snapshot=False full | tree D:\ben\AppData\Local\ConnectedDevicesPlatform ActivitiesCache.db-wal
+elevated=True snapshot=False full | tree D:\ben\AppData\Local\Google\Chrome\User Data History
+elevated=True snapshot=False full | tree D:\ben\AppData\Local\Google\Chrome\User Data History-journal
+elevated=True snapshot=False full | tree D:\ben\AppData\Local\Google\Chrome\User Data History-shm
+elevated=True snapshot=False full | tree D:\ben\AppData\Local\Google\Chrome\User Data History-wal
+elevated=True snapshot=False full | tree D:\ben\AppData\Local\Microsoft\Edge\User Data History
+elevated=True snapshot=False full | tree D:\ben\AppData\Local\Microsoft\Edge\User Data History-journal
+elevated=True snapshot=False full | tree D:\ben\AppData\Local\Microsoft\Edge\User Data History-shm
+elevated=True snapshot=False full | tree D:\ben\AppData\Local\Microsoft\Edge\User Data History-wal
+elevated=True snapshot=False full | tree D:\ben\AppData\Local\Microsoft\Terminal Server Client\Cache *
+elevated=True snapshot=False full | tree D:\ben\AppData\Local\Microsoft\Windows\WebCache *
+elevated=True snapshot=False full | tree D:\ben\AppData\Roaming\Microsoft\Windows\Recent *
+elevated=True snapshot=False full | tree D:\ben\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup *
+elevated=True snapshot=False full | tree D:\ben\AppData\Roaming\Mozilla\Firefox\Profiles places.sqlite
+elevated=True snapshot=False full | tree D:\ben\AppData\Roaming\Mozilla\Firefox\Profiles places.sqlite-shm
+elevated=True snapshot=False full | tree D:\ben\AppData\Roaming\Mozilla\Firefox\Profiles places.sqlite-wal
+elevated=False snapshot=False quick | export C:\Windows\System32\winevt\Logs
+elevated=False snapshot=False quick | file C:\Users\ana\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt
+elevated=False snapshot=False quick | file C:\Windows\AppCompat\pca\PcaAppLaunchDic.txt
+elevated=False snapshot=False quick | file C:\Windows\AppCompat\pca\PcaGeneralDb0.txt
+elevated=False snapshot=False quick | file C:\Windows\AppCompat\pca\PcaGeneralDb1.txt
+elevated=False snapshot=False quick | file C:\Windows\AppCompat\Programs\RecentFileCache.bcf
+elevated=False snapshot=False quick | file C:\Windows\System32\drivers\etc\hosts
+elevated=False snapshot=False quick | file D:\ben\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt
+elevated=False snapshot=False quick | save system hives
+elevated=False snapshot=False quick | tree C:\$Recycle.Bin $I*
+elevated=False snapshot=False quick | tree C:\ProgramData\Microsoft\Windows Defender\Scans\History\Service *
+elevated=False snapshot=False quick | tree C:\ProgramData\Microsoft\Windows Defender\Support MPLog-*
+elevated=False snapshot=False quick | tree C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup *
+elevated=False snapshot=False quick | tree C:\Users\ana\AppData\Local\Microsoft\Terminal Server Client\Cache *
+elevated=False snapshot=False quick | tree C:\Users\ana\AppData\Roaming\Microsoft\Windows\Recent *
+elevated=False snapshot=False quick | tree C:\Users\ana\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup *
+elevated=False snapshot=False quick | tree C:\Windows\INF setupapi*.log
+elevated=False snapshot=False quick | tree C:\Windows\Prefetch *.pf
+elevated=False snapshot=False quick | tree C:\Windows\System32\config\RegBack *
+elevated=False snapshot=False quick | tree C:\Windows\System32\LogFiles\Firewall *
+elevated=False snapshot=False quick | tree C:\Windows\System32\Tasks *
+elevated=False snapshot=False quick | tree C:\Windows\SysWOW64\Tasks *
+elevated=False snapshot=False quick | tree C:\Windows\Tasks *.job
+elevated=False snapshot=False quick | tree D:\$Recycle.Bin $I*
+elevated=False snapshot=False quick | tree D:\ben\AppData\Local\Microsoft\Terminal Server Client\Cache *
+elevated=False snapshot=False quick | tree D:\ben\AppData\Roaming\Microsoft\Windows\Recent *
+elevated=False snapshot=False quick | tree D:\ben\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup *
+elevated=False snapshot=False full | export C:\Windows\System32\winevt\Logs
+elevated=False snapshot=False full | file C:\Users\ana\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt
+elevated=False snapshot=False full | file C:\Windows\AppCompat\pca\PcaAppLaunchDic.txt
+elevated=False snapshot=False full | file C:\Windows\AppCompat\pca\PcaGeneralDb0.txt
+elevated=False snapshot=False full | file C:\Windows\AppCompat\pca\PcaGeneralDb1.txt
+elevated=False snapshot=False full | file C:\Windows\AppCompat\Programs\RecentFileCache.bcf
+elevated=False snapshot=False full | file C:\Windows\System32\drivers\etc\hosts
+elevated=False snapshot=False full | file D:\ben\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt
+elevated=False snapshot=False full | save system hives
+elevated=False snapshot=False full | tree C:\$Recycle.Bin $I*
+elevated=False snapshot=False full | tree C:\inetpub\logs\LogFiles *
+elevated=False snapshot=False full | tree C:\ProgramData\Microsoft\Windows Defender\Scans\History\Service *
+elevated=False snapshot=False full | tree C:\ProgramData\Microsoft\Windows Defender\Support MPLog-*
+elevated=False snapshot=False full | tree C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup *
+elevated=False snapshot=False full | tree C:\ProgramData\Microsoft\Windows\WER\ReportArchive *
+elevated=False snapshot=False full | tree C:\ProgramData\Microsoft\Windows\WER\ReportQueue *
+elevated=False snapshot=False full | tree C:\Users\ana\AppData\Local\Microsoft\Terminal Server Client\Cache *
+elevated=False snapshot=False full | tree C:\Users\ana\AppData\Roaming\Microsoft\Windows\Recent *
+elevated=False snapshot=False full | tree C:\Users\ana\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup *
+elevated=False snapshot=False full | tree C:\Windows\INF setupapi*.log
+elevated=False snapshot=False full | tree C:\Windows\Prefetch *.pf
+elevated=False snapshot=False full | tree C:\Windows\System32\config\RegBack *
+elevated=False snapshot=False full | tree C:\Windows\System32\LogFiles\Firewall *
+elevated=False snapshot=False full | tree C:\Windows\System32\LogFiles\Sum *
+elevated=False snapshot=False full | tree C:\Windows\System32\Tasks *
+elevated=False snapshot=False full | tree C:\Windows\SysWOW64\Tasks *
+elevated=False snapshot=False full | tree C:\Windows\Tasks *.job
+elevated=False snapshot=False full | tree D:\$Recycle.Bin $I*
+elevated=False snapshot=False full | tree D:\ben\AppData\Local\Microsoft\Terminal Server Client\Cache *
+elevated=False snapshot=False full | tree D:\ben\AppData\Roaming\Microsoft\Windows\Recent *
+elevated=False snapshot=False full | tree D:\ben\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup *
+history | file VSS1 Users\ana\AppData\Local\Microsoft\Windows\UsrClass.dat
+history | file VSS1 Users\ana\AppData\Local\Microsoft\Windows\UsrClass.dat.LOG1
+history | file VSS1 Users\ana\AppData\Local\Microsoft\Windows\UsrClass.dat.LOG2
+history | file VSS1 Users\ana\NTUSER.DAT
+history | file VSS1 Users\ana\NTUSER.DAT.LOG1
+history | file VSS1 Users\ana\NTUSER.DAT.LOG2
+history | file VSS1 Users\ben\AppData\Local\Microsoft\Windows\UsrClass.dat
+history | file VSS1 Users\ben\AppData\Local\Microsoft\Windows\UsrClass.dat.LOG1
+history | file VSS1 Users\ben\AppData\Local\Microsoft\Windows\UsrClass.dat.LOG2
+history | file VSS1 Users\ben\NTUSER.DAT
+history | file VSS1 Users\ben\NTUSER.DAT.LOG1
+history | file VSS1 Users\ben\NTUSER.DAT.LOG2
+history | file VSS1 Windows\AppCompat\Programs\Amcache.hve
+history | file VSS1 Windows\AppCompat\Programs\Amcache.hve.LOG1
+history | file VSS1 Windows\AppCompat\Programs\Amcache.hve.LOG2
+history | file VSS1 Windows\System32\config\DEFAULT
+history | file VSS1 Windows\System32\config\DEFAULT.LOG1
+history | file VSS1 Windows\System32\config\DEFAULT.LOG2
+history | file VSS1 Windows\System32\config\SAM
+history | file VSS1 Windows\System32\config\SAM.LOG1
+history | file VSS1 Windows\System32\config\SAM.LOG2
+history | file VSS1 Windows\System32\config\SECURITY
+history | file VSS1 Windows\System32\config\SECURITY.LOG1
+history | file VSS1 Windows\System32\config\SECURITY.LOG2
+history | file VSS1 Windows\System32\config\SOFTWARE
+history | file VSS1 Windows\System32\config\SOFTWARE.LOG1
+history | file VSS1 Windows\System32\config\SOFTWARE.LOG2
+history | file VSS1 Windows\System32\config\SYSTEM
+history | file VSS1 Windows\System32\config\SYSTEM.LOG1
+history | file VSS1 Windows\System32\config\SYSTEM.LOG2
+history | tree VSS1 Windows\System32\sru *
+history | tree VSS1 Windows\System32\winevt\Logs *.evtx

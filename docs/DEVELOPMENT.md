@@ -76,6 +76,9 @@ degraded case looks like (because a host without that artifact is normal, not an
 
 ## Stage 3 — Build
 
+A file on disk is a definition in `artifacts/`, not code: `tools/build_catalog.py` writes it into
+the scripts. Only a new way of acquiring something needs code.
+
 Implement on both scripts, or record why only one. Every collection action goes through the
 step wrapper so it is hashed and recorded — a copy that bypasses it is invisible to the
 chain of custody.

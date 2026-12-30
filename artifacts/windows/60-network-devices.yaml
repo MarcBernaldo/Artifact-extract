@@ -1,0 +1,32 @@
+- id: win_bits
+  question: What was downloaded in the background?
+  admin: true
+  paths: ['%programdata%\Microsoft\Network\Downloader\']
+  attack: [T1197]
+  parser: [art_bits_jobs]
+
+- id: win_hosts
+  question: Has name resolution been altered?
+  paths: ['%system32%\drivers\etc\hosts']
+  attack: [T1565.001]
+  parser: null
+
+- id: win_rdp_cache
+  question: What was on the screen of the hosts reached from here by RDP?
+  paths: ['%user%\AppData\Local\Microsoft\Terminal Server Client\Cache\']
+  attack: [T1021.001]
+  parser: null
+
+- id: win_setupapi
+  question: Which devices were connected for the first time, and when?
+  paths: ['%systemroot%\INF\']
+  filter: ['setupapi*.log']
+  attack: [T1091, T1052.001]
+  parser: null
+
+- id: win_user_access_logging
+  question: Which users and addresses used each role of this server?
+  profiles: [full, ransomware, dc]
+  paths: ['%system32%\LogFiles\Sum\']
+  attack: [T1021]
+  parser: [art_sum]

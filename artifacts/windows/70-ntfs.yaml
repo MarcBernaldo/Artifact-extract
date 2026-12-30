@@ -1,0 +1,15 @@
+- id: win_mft
+  question: Which files exist or existed, with which times?
+  kind: builtin
+  admin: true
+  paths: ['%volume%\$MFT']
+  attack: [T1070.006]
+  parser: [art_mft]
+
+- id: win_logfile
+  question: What were the last changes to the file system?
+  kind: builtin
+  admin: true
+  paths: ['%volume%\$LogFile']
+  attack: [T1070.004]
+  parser: null
