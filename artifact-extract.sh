@@ -7,7 +7,7 @@
 # POSIX sh (no bashisms) so it runs on busybox/dash appliances too.
 # Run as root for full coverage; degrades gracefully otherwise.
 
-COLLECTOR_VERSION='0.7.1'
+COLLECTOR_VERSION='0.7.2'
 
 # --- Hostile environment ------------------------------------------------------------
 # The collection holds /etc/shadow: nothing written here may be readable by anyone else.
@@ -704,6 +704,32 @@ unix|file|0|quick||||%user%/.wget-hsts
 unix|file|0|quick||||/etc/ssh/sshrc
 unix|file|0|quick||||%user%/.ssh/rc
 unix|file|0|quick||||%user%/.ssh/environment
+# nix_anydesk: Who connected with AnyDesk, from which address, and which files were moved?
+unix|tree|0|quick|3|*.trace* *.conf *.txt||%user%/.anydesk
+unix|tree|0|quick|3|*.trace* *.conf *.txt||/etc/anydesk
+# nix_agents: Is there a MeshAgent or ScreenConnect here, and which server does it obey?
+unix|tree|0|quick|3|*.msh *.log *.txt *.config||/usr/local/mesh_services
+unix|tree|0|quick|3|*.msh *.log *.txt *.config||/usr/local/mesh
+unix|tree|0|quick|3|*.msh *.log *.txt *.config||/opt/meshagent
+unix|tree|0|quick|3|*.msh *.log *.txt *.config||/opt/screenconnect*
+unix|tree|0|quick|3|*.msh *.log *.txt *.config||/opt/connectwisecontrol*
+# nix_vnc: Was a VNC session opened, and when?
+unix|tree|0|quick|2|*.log config xstartup||%user%/.vnc
+unix|tree|0|quick|2|*.log config xstartup||%user%/.config/tigervnc
+unix|tree|0|quick|2|*.log config xstartup||%user%/.local/state/tigervnc
+# nix_tunnels: Is there a tunnel that lets somebody in, or traffic out, past the firewall?
+unix|tree|0|quick|2|*.yml *.yaml *.json *.log||%user%/.cloudflared
+unix|tree|0|quick|2|*.yml *.yaml *.json *.log||/etc/cloudflared
+unix|tree|0|quick|2|*.yml *.yaml *.json *.log||/usr/local/etc/cloudflared
+unix|tree|0|quick|2|*.yml *.yaml *.json *.log||%user%/.config/ngrok
+unix|tree|0|quick|2|*.yml *.yaml *.json *.log||%user%/.ngrok2
+unix|tree|0|quick|2|*.yml *.yaml *.json *.log||%user%/.vscode/cli
+# nix_rclone: Where was data copied to with rclone? Its file has the destinations.
+unix|file|0|quick||||%user%/.config/rclone/rclone.conf
+unix|file|0|quick||||%user%/.rclone.conf
+# nix_file_transfer: What was sent with MEGA or FileZilla, and to which servers?
+unix|tree|0|quick|2|*.log* *.xml *.sqlite3*||%user%/.megaCmd
+unix|tree|0|quick|2|*.log* *.xml *.sqlite3*||%user%/.config/filezilla
 # lin_identity: Which host is this, and in what time zone?
 linux|file|0|quick||||/etc/hostname
 linux|file|0|quick||||/etc/machine-id
@@ -808,6 +834,22 @@ linux|tree|0|quick|2|||/etc/dhcp/dhclient-exit-hooks.d
 # lin_polkit: Who may do privileged things without sudo?
 linux|tree|1|quick|3|||/etc/polkit-1/rules.d
 linux|tree|1|quick|3|||/etc/polkit-1/localauthority
+# lin_teamviewer: Who connected with TeamViewer?
+linux|tree|0|quick|3|*.log Connections*.txt tvchatfilecache.db*||/opt/teamviewer/logfiles
+linux|tree|0|quick|3|*.log Connections*.txt tvchatfilecache.db*||%user%/.local/share/teamviewer*
+# lin_remote_desktops: The same, with RustDesk and Splashtop.
+linux|tree|0|quick|3|||%user%/.local/share/logs/RustDesk
+linux|tree|0|quick|3|||%user%/.config/rustdesk
+linux|tree|0|quick|3|||/opt/splashtop*/log
+linux|tree|0|quick|3|||/opt/splashtop*/config
+# lin_vpn: Which private networks does this host join?
+linux|tree|1|quick|3|*.conf *.ovpn *.json||/etc/wireguard
+linux|tree|1|quick|3|*.conf *.ovpn *.json||/etc/openvpn
+linux|tree|1|quick|3|*.conf *.ovpn *.json||/etc/netbird
+linux|tree|1|quick|3|*.conf *.ovpn *.json||/var/lib/zerotier-one
+# lin_file_transfer: What was sent with MEGAsync, or with FileZilla installed as a Flatpak?
+linux|tree|0|quick|4|*.log* *.db *.db-wal *.xml *.sqlite3*||%user%/.local/share/data/Mega Limited/MEGAsync
+linux|tree|0|quick|4|*.log* *.db *.db-wal *.xml *.sqlite3*||%user%/.var/app/org.filezillaproject.Filezilla
 # mac_launchd: What does launchd start, for the system and for each user?
 macos|tree|0|quick|1|*.plist||/Library/LaunchDaemons
 macos|tree|0|quick|1|*.plist||/Library/LaunchAgents
@@ -860,6 +902,13 @@ macos|tree|0|quick|2|History History-journal History-wal History-shm||%user%/Lib
 macos|tree|0|quick|2|History History-journal History-wal History-shm||%user%/Library/Application Support/Microsoft Edge
 # mac_firefox_history: The same, in Firefox.
 macos|tree|0|quick|2|places.sqlite places.sqlite-wal places.sqlite-shm||%user%/Library/Application Support/Firefox/Profiles
+# mac_remote_access: Who connected with TeamViewer or RustDesk, and is there a tunnel of ngrok or cloudflared?
+macos|tree|0|quick|3|*.log *.txt *.toml *.yml *.yaml||%user%/Library/Logs/TeamViewer
+macos|tree|0|quick|3|*.log *.txt *.toml *.yml *.yaml||%user%/Library/Logs/RustDesk
+macos|tree|0|quick|3|*.log *.txt *.toml *.yml *.yaml||%user%/Library/Preferences/com.carriez.RustDesk
+macos|tree|0|quick|3|*.log *.txt *.toml *.yml *.yaml||%user%/Library/Application Support/ngrok
+# mac_megasync: What was sent with MEGAsync?
+macos|tree|0|quick|3|*.log* *.db *.db-wal||%user%/Library/Application Support/Mega Limited/MEGAsync
 # mac_os_version: Which version of macOS is this?
 macos|file|0|quick||||/System/Library/CoreServices/SystemVersion.plist
 # mac_accounts: Which local accounts are there, and when were their passwords changed?
@@ -948,7 +997,7 @@ collect_entry() {
         esac
         return 0
     fi
-    _dir_path="$1$2"
+    _in="$1"; _under="$2"
     set --
     [ -n "$_excl" ] && set -- "$@" ! -path "$_excl"
     if [ -n "$_filter" ]; then
@@ -959,7 +1008,11 @@ collect_entry() {
         set +f
         set -- "$@" \)
     fi
-    copy_tree "$_dir_path" "$_depth" "$@"
+    # shellcheck disable=SC2231  # the pattern is in the catalog's part
+    case "$_under" in
+        *'*'*) for f in "$_in"$_under; do copy_tree "$f" "$_depth" "$@"; done ;;
+        *) copy_tree "$_in$_under" "$_depth" "$@" ;;
+    esac
 }
 
 # passwd_homes : the homes that /etc/passwd names, one per line. Web servers, databases and
@@ -1482,13 +1535,13 @@ $_id
     rm -f "$LIST"
 }
 
-# MD5 and SHA-1, the ones Artifact Engine reads, of every executable on the disk. The bodyfile
-# already says which files those are, and was taken before reading them all.
+# The SHA-256 of every executable on the disk. The bodyfile already says which files those are,
+# and was taken before reading them all.
 hash_executables() {
-    [ "$PROFILE" = full ] || return 0
+    [ "$PROFILE" = full ] && [ -n "$SHA_TOOL" ] || return 0
     _bf="$OUT_ROOT/bodyfile/bodyfile.txt"
-    if ! have md5sum || ! have sha1sum || [ ! -s "$_bf" ]; then
-        manifest hash_executables 'md5sum, sha1sum' - disk - 0 '' 0 skipped 'needs md5sum, sha1sum and the bodyfile'
+    if [ ! -s "$_bf" ]; then
+        manifest hash_executables 'sha256 of every executable' - disk - 0 '' 0 skipped 'needs the bodyfile, and there is none'
         return 0
     fi
     log 'Hashing the executables on the disk'
@@ -1496,21 +1549,26 @@ hash_executables() {
     awk -F'|' -v max=$(( HASH_MAX_MB * 1048576 )) '
         $(NF-7) ~ /^-.*[xst]/ && $(NF-4) > 0 && $(NF-4) <= max {
             name = $2; for (i = 3; i <= NF - 9; i++) name = name "|" $i; print name }' "$_bf" >"$LIST" 2>>"$LOGFILE"
-    _dir="$OUT_ROOT/hash_executables"; mkdir -p "$_dir"
     _limit_was=$STEP_TIMEOUT; STEP_TIMEOUT=$HASH_TIMEOUT
+    export SHA_TOOL
     # Neither a file that has gone nor one that cannot be read is a failure of the step.
-    run_step hash_executables "md5sum of every executable up to $HASH_MAX_MB MB" "$_dir/hash_executables.md5" disk sh -c '
-        some() { [ $# = 0 ] || { md5sum "$@"; sha1sum "$@" >&5; }; }
-        list=$1; exec 5>"$2"; set --
+    run_step hash_executables "sha256 of every executable up to $HASH_MAX_MB MB" "$OUT_ROOT/hash_executables/hash_executables.sha256" disk sh -c '
+        some() {
+            [ $# = 0 ] && return
+            case "$SHA_TOOL" in
+                sha256sum) sha256sum "$@" ;;
+                shasum) shasum -a 256 "$@" ;;
+                openssl) openssl dgst -sha256 -r "$@" | sed "s/ \*/  /" ;;
+            esac
+        }
+        list=$1; set --
         while IFS= read -r f <&4; do
             [ -f "$f" ] && [ -r "$f" ] || { echo "not hashed, gone or not readable: $f" >&2; continue; }
             set -- "$@" "$f"
             [ $# -lt 200 ] || { some "$@"; set --; }
         done 4<"$list"
-        some "$@"; true' sh "$LIST" "$_dir/hash_executables.sha1"
+        some "$@"; true' sh "$LIST"
     STEP_TIMEOUT=$_limit_was; rm -f "$LIST"
-    begin; _bytes=$(wc -c < "$_dir/hash_executables.sha1" 2>/dev/null | tr -d ' ')
-    manifest hash_executables "sha1sum of the same files" "$_dir/hash_executables.sha1" disk - "${_bytes:-0}" "$(sha256_of "$_dir/hash_executables.sha1")" 0 "$_status" "$_msg"
 }
 
 # capture_containers <docker|podman> : what the runtime says about its containers.

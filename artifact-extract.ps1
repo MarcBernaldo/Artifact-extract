@@ -25,7 +25,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$script:CollectorVersion = '0.5.0'
+$script:CollectorVersion = '0.7.2'
 
 if ($Help) {
     @"
@@ -1249,6 +1249,93 @@ $script:Catalog = @(
     @{ Id = 'win_setupapi'; Kind = 'tree'; Path = '%systemroot%\INF'; Filter = 'setupapi*.log' }
     # win_user_access_logging: Which users and addresses used each role of this server?
     @{ Id = 'win_user_access_logging'; Kind = 'tree'; Path = '%system32%\LogFiles\Sum'; Profiles = 'full', 'ransomware', 'dc' }
+    # win_anydesk: Who connected with AnyDesk, from which address, and which files were moved?
+    @{ Id = 'win_anydesk'; Kind = 'tree'; Path = '%programdata%\AnyDesk'; Filter = '*.trace*', '*.conf', '*.txt' }
+    @{ Id = 'win_anydesk'; Kind = 'tree'; Path = '%user%\AppData\Roaming\AnyDesk'; Filter = '*.trace*', '*.conf', '*.txt' }
+    @{ Id = 'win_anydesk'; Kind = 'tree'; Path = '%services%\AppData\Roaming\AnyDesk'; Filter = '*.trace*', '*.conf', '*.txt' }
+    # win_teamviewer: The same, with TeamViewer.
+    @{ Id = 'win_teamviewer'; Kind = 'tree'; Path = '%programfiles%\TeamViewer'; Filter = 'Connections*.txt', 'TeamViewer*_Logfile*', '*.tvc', 'tvchatfilecache.db*' }
+    @{ Id = 'win_teamviewer'; Kind = 'tree'; Path = '%user%\AppData\Roaming\TeamViewer'; Filter = 'Connections*.txt', 'TeamViewer*_Logfile*', '*.tvc', 'tvchatfilecache.db*' }
+    @{ Id = 'win_teamviewer'; Kind = 'tree'; Path = '%user%\AppData\Local\TeamViewer\Database'; Filter = 'Connections*.txt', 'TeamViewer*_Logfile*', '*.tvc', 'tvchatfilecache.db*' }
+    # win_screenconnect: The same, with ScreenConnect. Which server does its client obey, and is a server of it running here?
+    @{ Id = 'win_screenconnect'; Kind = 'tree'; Path = '%programdata%\ScreenConnect Client*'; Filter = '*.config', 'Session.db*', 'User.xml', '*.aspx', '*.ashx' }
+    @{ Id = 'win_screenconnect'; Kind = 'tree'; Path = '%programfiles%\ScreenConnect Client*'; Filter = '*.config', 'Session.db*', 'User.xml', '*.aspx', '*.ashx' }
+    @{ Id = 'win_screenconnect'; Kind = 'tree'; Path = '%programfiles%\ScreenConnect\App_Data'; Filter = '*.config', 'Session.db*', 'User.xml', '*.aspx', '*.ashx' }
+    @{ Id = 'win_screenconnect'; Kind = 'tree'; Path = '%programfiles%\ScreenConnect\App_Extensions'; Filter = '*.config', 'Session.db*', 'User.xml', '*.aspx', '*.ashx' }
+    # win_rustdesk: The same, with RustDesk.
+    @{ Id = 'win_rustdesk'; Kind = 'tree'; Path = '%user%\AppData\Roaming\RustDesk'; Filter = '*.toml', '*.log' }
+    @{ Id = 'win_rustdesk'; Kind = 'tree'; Path = '%services%\AppData\Roaming\RustDesk'; Filter = '*.toml', '*.log' }
+    # win_splashtop: The same, with Splashtop.
+    @{ Id = 'win_splashtop'; Kind = 'tree'; Path = '%programfiles%\Splashtop\Splashtop Remote\Server\log'; Filter = '*.log*', '*.txt', '*.sqlite3' }
+    @{ Id = 'win_splashtop'; Kind = 'tree'; Path = '%programfiles%\Splashtop\Splashtop Remote\Server\db'; Filter = '*.log*', '*.txt', '*.sqlite3' }
+    @{ Id = 'win_splashtop'; Kind = 'tree'; Path = '%programdata%\Splashtop'; Filter = '*.log*', '*.txt', '*.sqlite3' }
+    # win_agents: Which other management agents are there, whom do they obey, and what were they told to run?
+    @{ Id = 'win_agents'; Kind = 'tree'; Path = '%programfiles%\ATERA Networks\AteraAgent'; Filter = '*.log*', '*.txt', '*.ini', '*.cfg', '*.config', '*.msh', '*.ps1', '*.bat', '*.cmd' }
+    @{ Id = 'win_agents'; Kind = 'tree'; Path = '%programfiles%\Mesh Agent'; Filter = '*.log*', '*.txt', '*.ini', '*.cfg', '*.config', '*.msh', '*.ps1', '*.bat', '*.cmd' }
+    @{ Id = 'win_agents'; Kind = 'tree'; Path = '%programfiles%\TacticalAgent'; Filter = '*.log*', '*.txt', '*.ini', '*.cfg', '*.config', '*.msh', '*.ps1', '*.bat', '*.cmd' }
+    @{ Id = 'win_agents'; Kind = 'tree'; Path = '%programfiles%\Level'; Filter = '*.log*', '*.txt', '*.ini', '*.cfg', '*.config', '*.msh', '*.ps1', '*.bat', '*.cmd' }
+    @{ Id = 'win_agents'; Kind = 'tree'; Path = '%programdata%\NinjaRMMAgent\logs'; Filter = '*.log*', '*.txt', '*.ini', '*.cfg', '*.config', '*.msh', '*.ps1', '*.bat', '*.cmd' }
+    @{ Id = 'win_agents'; Kind = 'tree'; Path = '%programdata%\Kaseya\Log'; Filter = '*.log*', '*.txt', '*.ini', '*.cfg', '*.config', '*.msh', '*.ps1', '*.bat', '*.cmd' }
+    @{ Id = 'win_agents'; Kind = 'tree'; Path = '%programdata%\JWrapper-Remote Access\logs'; Filter = '*.log*', '*.txt', '*.ini', '*.cfg', '*.config', '*.msh', '*.ps1', '*.bat', '*.cmd' }
+    @{ Id = 'win_agents'; Kind = 'tree'; Path = '%systemroot%\Action1'; Filter = '*.log*', '*.txt', '*.ini', '*.cfg', '*.config', '*.msh', '*.ps1', '*.bat', '*.cmd' }
+    # win_remote_desktops: Who connected with the less common ones?
+    @{ Id = 'win_remote_desktops'; Kind = 'tree'; Path = '%programdata%\Ammyy'; Filter = '*.log*', '*.html', '*.htm', '*.conf' }
+    @{ Id = 'win_remote_desktops'; Kind = 'tree'; Path = '%programdata%\DWAgent*'; Filter = '*.log*', '*.html', '*.htm', '*.conf' }
+    @{ Id = 'win_remote_desktops'; Kind = 'tree'; Path = '%programdata%\LogMeIn\Logs'; Filter = '*.log*', '*.html', '*.htm', '*.conf' }
+    @{ Id = 'win_remote_desktops'; Kind = 'tree'; Path = '%programdata%\Remote Utilities'; Filter = '*.log*', '*.html', '*.htm', '*.conf' }
+    @{ Id = 'win_remote_desktops'; Kind = 'tree'; Path = '%programfiles%\Remote Utilities - Host\Logs'; Filter = '*.log*', '*.html', '*.htm', '*.conf' }
+    @{ Id = 'win_remote_desktops'; Kind = 'tree'; Path = '%programdata%\SupremoRemoteDesktop\Log'; Filter = '*.log*', '*.html', '*.htm', '*.conf' }
+    @{ Id = 'win_remote_desktops'; Kind = 'tree'; Path = '%programdata%\ZohoMeeting'; Filter = '*.log*', '*.html', '*.htm', '*.conf' }
+    @{ Id = 'win_remote_desktops'; Kind = 'tree'; Path = '%user%\AppData\Local\ZohoMeeting'; Filter = '*.log*', '*.html', '*.htm', '*.conf' }
+    @{ Id = 'win_remote_desktops'; Kind = 'tree'; Path = '%system32%\rserver30'; Filter = '*.log*', '*.html', '*.htm', '*.conf' }
+    @{ Id = 'win_remote_desktops'; Kind = 'tree'; Path = '%systemroot%\SysWOW64\rserver30'; Filter = '*.log*', '*.html', '*.htm', '*.conf' }
+    @{ Id = 'win_remote_desktops'; Kind = 'tree'; Path = '%programdata%\RealVNC-Service'; Filter = '*.log*', '*.html', '*.htm', '*.conf' }
+    @{ Id = 'win_remote_desktops'; Kind = 'tree'; Path = '%user%\AppData\Local\RealVNC'; Filter = '*.log*', '*.html', '*.htm', '*.conf' }
+    @{ Id = 'win_remote_desktops'; Kind = 'tree'; Path = '%programdata%\TightVNC\Server\Logs'; Filter = '*.log*', '*.html', '*.htm', '*.conf' }
+    @{ Id = 'win_remote_desktops'; Kind = 'tree'; Path = '%programfiles%\uvnc bvba\UltraVNC'; Filter = '*.log*', '*.html', '*.htm', '*.conf' }
+    # win_openssh: Who can come in over SSH, and where was SSH used to go from here?
+    @{ Id = 'win_openssh'; Kind = 'file'; Path = '%programdata%\ssh\sshd_config' }
+    @{ Id = 'win_openssh'; Kind = 'file'; Path = '%programdata%\ssh\administrators_authorized_keys' }
+    @{ Id = 'win_openssh'; Kind = 'tree'; Path = '%programdata%\ssh\logs' }
+    @{ Id = 'win_openssh'; Kind = 'file'; Path = '%user%\.ssh\authorized_keys' }
+    @{ Id = 'win_openssh'; Kind = 'file'; Path = '%user%\.ssh\known_hosts' }
+    @{ Id = 'win_openssh'; Kind = 'file'; Path = '%user%\.ssh\known_hosts.old' }
+    @{ Id = 'win_openssh'; Kind = 'file'; Path = '%user%\.ssh\config' }
+    # win_tunnels: Is there a tunnel that lets somebody in, or traffic out, past the firewall?
+    @{ Id = 'win_tunnels'; Kind = 'tree'; Path = '%user%\AppData\Local\ngrok'; Filter = '*.yml', '*.yaml', '*.json', '*.log*', '*.txt', '*.conf', '*.ovpn' }
+    @{ Id = 'win_tunnels'; Kind = 'tree'; Path = '%user%\.ngrok2'; Filter = '*.yml', '*.yaml', '*.json', '*.log*', '*.txt', '*.conf', '*.ovpn' }
+    @{ Id = 'win_tunnels'; Kind = 'tree'; Path = '%services%\AppData\Local\ngrok'; Filter = '*.yml', '*.yaml', '*.json', '*.log*', '*.txt', '*.conf', '*.ovpn' }
+    @{ Id = 'win_tunnels'; Kind = 'tree'; Path = '%user%\.cloudflared'; Filter = '*.yml', '*.yaml', '*.json', '*.log*', '*.txt', '*.conf', '*.ovpn' }
+    @{ Id = 'win_tunnels'; Kind = 'tree'; Path = '%services%\.cloudflared'; Filter = '*.yml', '*.yaml', '*.json', '*.log*', '*.txt', '*.conf', '*.ovpn' }
+    @{ Id = 'win_tunnels'; Kind = 'tree'; Path = '%user%\.vscode\cli'; Filter = '*.yml', '*.yaml', '*.json', '*.log*', '*.txt', '*.conf', '*.ovpn' }
+    @{ Id = 'win_tunnels'; Kind = 'tree'; Path = '%programdata%\Tailscale'; Filter = '*.yml', '*.yaml', '*.json', '*.log*', '*.txt', '*.conf', '*.ovpn' }
+    @{ Id = 'win_tunnels'; Kind = 'tree'; Path = '%user%\AppData\Local\Tailscale'; Filter = '*.yml', '*.yaml', '*.json', '*.log*', '*.txt', '*.conf', '*.ovpn' }
+    @{ Id = 'win_tunnels'; Kind = 'tree'; Path = '%programdata%\Netbird'; Filter = '*.yml', '*.yaml', '*.json', '*.log*', '*.txt', '*.conf', '*.ovpn' }
+    @{ Id = 'win_tunnels'; Kind = 'tree'; Path = '%programdata%\ZeroTier\One'; Filter = '*.yml', '*.yaml', '*.json', '*.log*', '*.txt', '*.conf', '*.ovpn' }
+    @{ Id = 'win_tunnels'; Kind = 'tree'; Path = '%user%\OpenVPN'; Filter = '*.yml', '*.yaml', '*.json', '*.log*', '*.txt', '*.conf', '*.ovpn' }
+    # win_rclone: Where was data copied to with rclone? Its file has the destinations.
+    @{ Id = 'win_rclone'; Kind = 'file'; Path = '%user%\.config\rclone\rclone.conf' }
+    @{ Id = 'win_rclone'; Kind = 'file'; Path = '%user%\AppData\Roaming\rclone\rclone.conf' }
+    @{ Id = 'win_rclone'; Kind = 'file'; Path = '%user%\AppData\Local\rclone\rclone.conf' }
+    @{ Id = 'win_rclone'; Kind = 'file'; Path = '%user%\.rclone.conf' }
+    @{ Id = 'win_rclone'; Kind = 'file'; Path = '%services%\.config\rclone\rclone.conf' }
+    @{ Id = 'win_rclone'; Kind = 'file'; Path = '%services%\AppData\Roaming\rclone\rclone.conf' }
+    @{ Id = 'win_rclone'; Kind = 'file'; Path = '%services%\AppData\Local\rclone\rclone.conf' }
+    @{ Id = 'win_rclone'; Kind = 'file'; Path = '%services%\.rclone.conf' }
+    # win_file_transfer: What was sent with MEGA, FileZilla and other copying programs, and to which servers?
+    @{ Id = 'win_file_transfer'; Kind = 'tree'; Path = '%user%\AppData\Local\Mega Limited\MEGAsync'; Filter = '*.log*', '*.xml', '*.sqlite3*', '*.db', '*.db-wal', '*.cfg', '*.duck', '*.html' }
+    @{ Id = 'win_file_transfer'; Kind = 'tree'; Path = '%user%\AppData\Roaming\FileZilla'; Filter = '*.log*', '*.xml', '*.sqlite3*', '*.db', '*.db-wal', '*.cfg', '*.duck', '*.html' }
+    @{ Id = 'win_file_transfer'; Kind = 'tree'; Path = '%programfiles%\FileZilla Server\Logs'; Filter = '*.log*', '*.xml', '*.sqlite3*', '*.db', '*.db-wal', '*.cfg', '*.duck', '*.html' }
+    @{ Id = 'win_file_transfer'; Kind = 'tree'; Path = '%programdata%\filezilla-server'; Filter = '*.log*', '*.xml', '*.sqlite3*', '*.db', '*.db-wal', '*.cfg', '*.duck', '*.html' }
+    @{ Id = 'win_file_transfer'; Kind = 'tree'; Path = '%user%\AppData\Roaming\Cyberduck'; Filter = '*.log*', '*.xml', '*.sqlite3*', '*.db', '*.db-wal', '*.cfg', '*.duck', '*.html' }
+    @{ Id = 'win_file_transfer'; Kind = 'tree'; Path = '%user%\AppData\Roaming\FreeFileSync\Logs'; Filter = '*.log*', '*.xml', '*.sqlite3*', '*.db', '*.db-wal', '*.cfg', '*.duck', '*.html' }
+    @{ Id = 'win_file_transfer'; Kind = 'tree'; Path = '%user%\AppData\Local\Syncthing'; Filter = '*.log*', '*.xml', '*.sqlite3*', '*.db', '*.db-wal', '*.cfg', '*.duck', '*.html' }
+    # win_saved_connections: Which servers do WinSCP, MobaXterm and Remote Desktop have saved?
+    @{ Id = 'win_saved_connections'; Kind = 'file'; Path = '%user%\AppData\Roaming\WinSCP.ini' }
+    @{ Id = 'win_saved_connections'; Kind = 'file'; Path = '%programfiles%\WinSCP\WinSCP.ini' }
+    @{ Id = 'win_saved_connections'; Kind = 'file'; Path = '%user%\AppData\Roaming\MobaXterm\MobaXterm.ini' }
+    @{ Id = 'win_saved_connections'; Kind = 'file'; Path = '%user%\Documents\MobaXterm\MobaXterm.ini' }
+    @{ Id = 'win_saved_connections'; Kind = 'file'; Path = '%user%\Documents\Default.rdp' }
 )
 # <<< artifact catalog
 
@@ -1261,6 +1348,26 @@ function Test-InProfile {
 function Expand-CatalogPath {
     param([string]$Path, [string[]]$Profiles = @(), [string[]]$Volumes = @())
     if ($Path.StartsWith('%user%')) { foreach ($u in $Profiles) { $u + $Path.Substring(6) }; return }
+    # Services and remote support tools often run as one of these, which have a profile too.
+    if ($Path.StartsWith('%services%')) {
+        foreach ($p in 'System32\config\systemprofile', 'SysWOW64\config\systemprofile', 'ServiceProfiles\LocalService', 'ServiceProfiles\NetworkService') {
+            "$env:SystemRoot\$p" + $Path.Substring(10)
+        }
+        return
+    }
+    $found = if ($Path.StartsWith('%programfiles%')) { foreach ($p in 'Program Files', 'Program Files (x86)') { "$env:SystemDrive\$p" + $Path.Substring(14) } }
+    elseif ($Path.EndsWith('*')) { $Path.Replace('%programdata%', $env:ProgramData) }
+    if ($found) {
+        foreach ($p in $found) {
+            if (-not $p.EndsWith('*')) { $p; continue }
+            # Only the last folder has a wildcard. The names are looked up where they will be read from.
+            $parent = $p.Substring(0, $p.LastIndexOf('\'))
+            $real = Resolve-Source $parent
+            if (-not [System.IO.Directory]::Exists($real)) { continue }
+            foreach ($d in [System.IO.Directory]::GetDirectories($real, $p.Substring($parent.Length + 1))) { $parent + '\' + [System.IO.Path]::GetFileName($d) }
+        }
+        return
+    }
     if ($Path.StartsWith('%volume%')) { foreach ($v in $Volumes) { "${v}:" + $Path.Substring(8) }; return }
     $Path.Replace('%system32%', "$env:SystemRoot\System32").Replace('%systemroot%', $env:SystemRoot).
         Replace('%systemdrive%', $env:SystemDrive).Replace('%programdata%', $env:ProgramData)

@@ -33,6 +33,7 @@ function Get-ExistingShadowCopies { , @(@{ ID = 'x'; DeviceObject = 'S:'; Instal
 function Mount-ShadowDevice { 'S:' }
 function Dismount-ShadowDevice { }
 function Write-Log { }
+function Resolve-Source([string]$Path) { $Path }
 function Write-Manifest { }
 function Get-ShadowDirs { 'S:\Users\ana', 'S:\Users\ben' }
 function Add-VssFile($Root, $Prefix, $Rel) { Add-Request "file $Prefix $Rel" }
@@ -73,5 +74,18 @@ foreach ($p in 'full', 'ransomware', 'web', 'dc') {
     $odd = @($perProfile[$p] | Where-Object { $_ -notin $perProfile['full'] }).Count
     Assert-True ($less -eq 0 -and $odd -eq 0 -and $perProfile[$p].Count -gt $perProfile['quick'].Count) "-Profile $p adds to quick, and full has it all" "$less, $odd"
 }
+# Folders whose name ends in something different on each host.
+$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid())
+$saved = $env:SystemRoot, $env:SystemDrive, $env:ProgramData
+try {
+    foreach ($d in 'Tool Client (a1)', 'Tool Client (b2)', 'Tool', 'Other') { [void](New-Item -ItemType Directory "$tmp\$d") }
+    $env:ProgramData = $tmp; $env:SystemDrive = 'C:'; $env:SystemRoot = 'C:\Windows'
+    $f = @(Expand-CatalogPath '%programdata%\Tool Client*' | Sort-Object)
+    Assert-True (($f -join '|') -eq "$tmp\Tool Client (a1)|$tmp\Tool Client (b2)") 'a folder with a wildcard gives every one that is there' ($f -join '|')
+    Assert-True (@(Expand-CatalogPath '%programdata%\Nothing*').Count -eq 0) '... and nothing when there is none'
+    Assert-True ((@(Expand-CatalogPath '%programfiles%\X') -join '|') -eq 'C:\Program Files\X|C:\Program Files (x86)\X') 'both folders of programs are looked at'
+    Assert-True (@(Expand-CatalogPath '%services%\X' | Where-Object { $_ -like 'C:\Windows\*\X' }).Count -eq 4) 'and the profiles of the accounts of services'
+}
+finally { $env:SystemRoot, $env:SystemDrive, $env:ProgramData = $saved; Remove-Item -LiteralPath $tmp -Recurse -Force }
 if ($script:Failures) { Write-Host "$script:Failures test(s) failed"; exit 1 }
 Write-Host 'All tests passed'

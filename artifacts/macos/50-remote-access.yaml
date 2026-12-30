@@ -1,0 +1,19 @@
+- id: mac_remote_access
+  question: Who connected with TeamViewer or RustDesk, and is there a tunnel of ngrok or cloudflared?
+  paths:
+    - '%user%/Library/Logs/TeamViewer/'
+    - '%user%/Library/Logs/RustDesk/'
+    - '%user%/Library/Preferences/com.carriez.RustDesk/'
+    - '%user%/Library/Application Support/ngrok/'
+  depth: 3
+  filter: ['*.log', '*.txt', '*.toml', '*.yml', '*.yaml']
+  attack: [T1219, T1572]
+  parser: null
+
+- id: mac_megasync
+  question: What was sent with MEGAsync?
+  paths: ['%user%/Library/Application Support/Mega Limited/MEGAsync/']
+  depth: 3
+  filter: ['*.log*', '*.db', '*.db-wal']
+  attack: [T1567.002]
+  parser: null

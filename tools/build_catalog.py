@@ -25,7 +25,8 @@ BEGIN, END = "# >>> artifact catalog", "# <<< artifact catalog"
 KINDS = {"windows": {"files", "hive", "system_hive", "event_logs", "builtin"}, "unix": {"files", "builtin"}}
 # 'quick' is what every profile includes; the others add to it.
 PROFILES = {"windows": ["quick", "full", "ransomware", "web", "dc"], "unix": ["quick", "full"]}
-TOKENS = {"windows": ("%system32%", "%systemroot%", "%systemdrive%", "%programdata%", "%user%", "%volume%"),
+TOKENS = {"windows": ("%system32%", "%systemroot%", "%systemdrive%", "%programdata%", "%programfiles%", "%user%", "%services%",
+                      "%volume%"),
           "unix": ("%user%", "/")}
 KEYS = {"id", "question", "kind", "profiles", "admin", "history", "paths", "filter", "depth", "exclude", "attack", "parser"}
 REQUIRED = {"id", "question", "paths", "attack", "parser"}
@@ -76,8 +77,8 @@ def validate(a, system):
     for p in a["paths"]:
         if not p.startswith(TOKENS[system]):
             out.append(f"{p}: must start with one of {TOKENS[system]}")
-        if system == "windows" and "*" in p:
-            out.append(f"{p}: wildcards go in filter")
+        if system == "windows" and "*" in p and not re.fullmatch(r"%program(data|files)%\\[^*\\]*\*\\", p):
+            out.append(f"{p}: a wildcard can only end the name of a folder of %programdata% or %programfiles%; others go in filter")
         if system == "unix" and re.search(r"[|'\"`$\\\n]" if "*" not in p else r"[\s|'\"`$\\]", p):
             out.append(f"{p}: character the shell would interpret")
         if a.get("filter") and not p.endswith(sep):

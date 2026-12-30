@@ -254,6 +254,11 @@ for _os in macos freebsd; do
 done
 check 'paths with spaces stay whole' has "$T/asked-macos" 'root=1 | file HOME/Library/Application Support/Knowledge/knowledgeC.db$'
 check 'and what macOS keeps is on its list only' eq "$(grep -c LaunchDaemons "$T/asked" "$T/asked-freebsd" "$T/asked-macos" | sed 's/.*://' | tr '\n' ' ')" '0 0 2 '
+# A folder whose name ends in something different on each host.
+mkdir -p "$HOMES/one/.local/share/teamviewer15" "$HOMES/one/.local/share/teamviewer 9"
+# shellcheck disable=SC2086
+$SH_UNDER_TEST "$T/requests.sh" linux | sed "s#$HOMES/one#HOME#" > "$T/asked-tv"
+check 'a folder with a wildcard gives every one that is there' eq "$(sed -n 's/^root=1 | tree HOME\/.local\/share\/\(teamviewer.*\) 3 .*/\1/p' "$T/asked-tv" | LC_ALL=C sort | tr '\n' ';')" 'teamviewer 9;teamviewer15;'
 check 'a home with pattern characters in its name is taken literally' has "$T/asked" 'file .*/t\[w\]o/.bashrc'
 # Accounts of services live outside /home. The rest are the ways this list can go wrong.
 SRV="$T/srv"; mkdir -p "$SRV/web site" "$SRV/plain"; ln -s "$HOMES/one" "$SRV/again"; ln -s / "$SRV/slash"
@@ -324,28 +329,28 @@ check '... with the hash of what runs' has "$Q/hash_running_processes.sha256" "^
 check 'every small file is in one of the lists' eq "$(cat "$Q/proc.sha256" "$Q/proc_internals.sha256" | wc -l | tr -d ' ')" "$(find "$Q/proc" -type f ! -name 'recovered_*' | wc -l | tr -d ' ')"
 check 'no step failed' hasnt "$M" '"status":"error"'
 check 'the manifest is valid JSON' json_ok "$M"
-run proc --profile full; for D in "$T/x-proc"/*; do :; done; Q="$D/live_response/process"
+# Another name: two collections in the same second would be the same folder.
+cp "$T/proc-artifact-extract.sh" "$T/procfull-artifact-extract.sh"
+run procfull --profile full; Q="$D/live_response/process"
 check 'full also keeps deleted files of any kind' has "$Q/proc/104/recovered_fd_4" 'last lines'
 check '... and the whole environment' has "$Q/proc/101/environ.txt" '^SECRET='
 
-if command -v md5sum >/dev/null 2>&1 && command -v sha1sum >/dev/null 2>&1; then
-    H="$T/bin"; mkdir -p "$H"; echo one > "$H/a|b c"; echo two > "$H/plain"; echo big > "$H/big"; : > "$H/pipe"
-    cat > "$T/bf" <<BODY
+H="$T/bin"; mkdir -p "$H"; echo one > "$H/a|b c"; echo two > "$H/plain"; echo big > "$H/big"; : > "$H/pipe"
+cat > "$T/bf" <<BODY
 0|$H/a|b c|1|-rwxr-xr-x|0|0|4|1|1|1|0
 0|$H/plain|2|-rw-r--r--|0|0|4|1|1|1|0
 0|$H/big|3|-rwxr-xr-x|0|0|999999999999|1|1|1|0
 0|$H|4|drwxr-xr-x|0|0|4096|1|1|1|0
 0|$H/vanished|5|-rwsr-xr-x|0|0|4|1|1|1|0
 BODY
-    # shellcheck disable=SC2016
-    build 'mkdir "$OUT_ROOT/bodyfile"; cp '"'$T/bf'"' "$OUT_ROOT/bodyfile/bodyfile.txt"; hash_executables; rm "$OUT_ROOT/bodyfile/bodyfile.txt"' "$T/hash-artifact-extract.sh"
-    run hash --profile full
-    check 'the executables on the disk are hashed, and only them' eq "$(cat "$D/hash_executables/hash_executables.md5")" "$(md5sum "$H/a|b c")"
-    check '... with both algorithms' eq "$(cat "$D/hash_executables/hash_executables.sha1")" "$(sha1sum "$H/a|b c")"
-    check '... and one that has gone is not a failure' hasnt "$M" '"status":"error"'
-    run hash
-    check 'and not in the quick profile' eq "$(find "$OUT" -name 'hash_executables*' | wc -l | tr -d ' ')" 0
-fi
+# shellcheck disable=SC2016
+build 'mkdir "$OUT_ROOT/bodyfile"; cp '"'$T/bf'"' "$OUT_ROOT/bodyfile/bodyfile.txt"; hash_executables; rm "$OUT_ROOT/bodyfile/bodyfile.txt"' "$T/hash-artifact-extract.sh"
+run hash --profile full
+check 'the executables on the disk are hashed, and only them' eq "$(cat "$D/hash_executables/hash_executables.sha256")" "$(sum_of "$H/a|b c")  $H/a|b c"
+check '... and one that has gone is not a failure' hasnt "$M" '"status":"error"'
+cp "$T/hash-artifact-extract.sh" "$T/hashquick-artifact-extract.sh"
+run hashquick
+check 'and not in the quick profile' eq "$(find "$D" -name 'hash_executables*' | wc -l | tr -d ' ')" 0
 
 echo 'Archive verification'
 # shellcheck disable=SC2016  # expanded by the generated script

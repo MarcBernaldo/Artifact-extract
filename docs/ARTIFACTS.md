@@ -11,7 +11,7 @@ nobody reads it yet.
 
 ## Windows
 
-33 artifacts, 11 without a parser.
+45 artifacts, 23 without a parser.
 
 | Artifact | Question | Paths | Profile | Admin | History | ATT&CK | Parser |
 |---|---|---|---|---|---|---|---|
@@ -48,10 +48,22 @@ nobody reads it yet.
 | `win_user_access_logging` | Which users and addresses used each role of this server? | `%system32%\LogFiles\Sum\` | full, ransomware, dc |  |  | T1021 | art_sum |
 | `win_mft` | Which files exist or existed, with which times? | `%volume%\$MFT` | quick | yes |  | T1070.006 | art_mft |
 | `win_logfile` | What were the last changes to the file system? | `%volume%\$LogFile` | quick | yes |  | T1070.004 |  |
+| `win_anydesk` | Who connected with AnyDesk, from which address, and which files were moved? | `%programdata%\AnyDesk\`<br>`%user%\AppData\Roaming\AnyDesk\`<br>`%services%\AppData\Roaming\AnyDesk\`<br>only `*.trace*`, `*.conf`, `*.txt` | quick |  |  | T1219 |  |
+| `win_teamviewer` | The same, with TeamViewer. | `%programfiles%\TeamViewer\`<br>`%user%\AppData\Roaming\TeamViewer\`<br>`%user%\AppData\Local\TeamViewer\Database\`<br>only `Connections*.txt`, `TeamViewer*_Logfile*`, `*.tvc`, `tvchatfilecache.db*` | quick |  |  | T1219 |  |
+| `win_screenconnect` | The same, with ScreenConnect. Which server does its client obey, and is a server of it running here? | `%programdata%\ScreenConnect Client*\`<br>`%programfiles%\ScreenConnect Client*\`<br>`%programfiles%\ScreenConnect\App_Data\`<br>`%programfiles%\ScreenConnect\App_Extensions\`<br>only `*.config`, `Session.db*`, `User.xml`, `*.aspx`, `*.ashx` | quick |  |  | T1219 |  |
+| `win_rustdesk` | The same, with RustDesk. | `%user%\AppData\Roaming\RustDesk\`<br>`%services%\AppData\Roaming\RustDesk\`<br>only `*.toml`, `*.log` | quick |  |  | T1219 |  |
+| `win_splashtop` | The same, with Splashtop. | `%programfiles%\Splashtop\Splashtop Remote\Server\log\`<br>`%programfiles%\Splashtop\Splashtop Remote\Server\db\`<br>`%programdata%\Splashtop\`<br>only `*.log*`, `*.txt`, `*.sqlite3` | quick |  |  | T1219 |  |
+| `win_agents` | Which other management agents are there, whom do they obey, and what were they told to run? | `%programfiles%\ATERA Networks\AteraAgent\`<br>`%programfiles%\Mesh Agent\`<br>`%programfiles%\TacticalAgent\`<br>`%programfiles%\Level\`<br>`%programdata%\NinjaRMMAgent\logs\`<br>`%programdata%\Kaseya\Log\`<br>`%programdata%\JWrapper-Remote Access\logs\`<br>`%systemroot%\Action1\`<br>only `*.log*`, `*.txt`, `*.ini`, `*.cfg`, `*.config`, `*.msh`, `*.ps1`, `*.bat`, `*.cmd` | quick |  |  | T1219, T1072 |  |
+| `win_remote_desktops` | Who connected with the less common ones? | `%programdata%\Ammyy\`<br>`%programdata%\DWAgent*\`<br>`%programdata%\LogMeIn\Logs\`<br>`%programdata%\Remote Utilities\`<br>`%programfiles%\Remote Utilities - Host\Logs\`<br>`%programdata%\SupremoRemoteDesktop\Log\`<br>`%programdata%\ZohoMeeting\`<br>`%user%\AppData\Local\ZohoMeeting\`<br>`%system32%\rserver30\`<br>`%systemroot%\SysWOW64\rserver30\`<br>`%programdata%\RealVNC-Service\`<br>`%user%\AppData\Local\RealVNC\`<br>`%programdata%\TightVNC\Server\Logs\`<br>`%programfiles%\uvnc bvba\UltraVNC\`<br>only `*.log*`, `*.html`, `*.htm`, `*.conf` | quick |  |  | T1219, T1021.005 |  |
+| `win_openssh` | Who can come in over SSH, and where was SSH used to go from here? | `%programdata%\ssh\sshd_config`<br>`%programdata%\ssh\administrators_authorized_keys`<br>`%programdata%\ssh\logs\`<br>`%user%\.ssh\authorized_keys`<br>`%user%\.ssh\known_hosts`<br>`%user%\.ssh\known_hosts.old`<br>`%user%\.ssh\config` | quick |  |  | T1021.004, T1098.004 |  |
+| `win_tunnels` | Is there a tunnel that lets somebody in, or traffic out, past the firewall? | `%user%\AppData\Local\ngrok\`<br>`%user%\.ngrok2\`<br>`%services%\AppData\Local\ngrok\`<br>`%user%\.cloudflared\`<br>`%services%\.cloudflared\`<br>`%user%\.vscode\cli\`<br>`%programdata%\Tailscale\`<br>`%user%\AppData\Local\Tailscale\`<br>`%programdata%\Netbird\`<br>`%programdata%\ZeroTier\One\`<br>`%user%\OpenVPN\`<br>only `*.yml`, `*.yaml`, `*.json`, `*.log*`, `*.txt`, `*.conf`, `*.ovpn` | quick |  |  | T1572, T1090 |  |
+| `win_rclone` | Where was data copied to with rclone? Its file has the destinations. | `%user%\.config\rclone\rclone.conf`<br>`%user%\AppData\Roaming\rclone\rclone.conf`<br>`%user%\AppData\Local\rclone\rclone.conf`<br>`%user%\.rclone.conf`<br>`%services%\.config\rclone\rclone.conf`<br>`%services%\AppData\Roaming\rclone\rclone.conf`<br>`%services%\AppData\Local\rclone\rclone.conf`<br>`%services%\.rclone.conf` | quick |  |  | T1567.002 |  |
+| `win_file_transfer` | What was sent with MEGA, FileZilla and other copying programs, and to which servers? | `%user%\AppData\Local\Mega Limited\MEGAsync\`<br>`%user%\AppData\Roaming\FileZilla\`<br>`%programfiles%\FileZilla Server\Logs\`<br>`%programdata%\filezilla-server\`<br>`%user%\AppData\Roaming\Cyberduck\`<br>`%user%\AppData\Roaming\FreeFileSync\Logs\`<br>`%user%\AppData\Local\Syncthing\`<br>only `*.log*`, `*.xml`, `*.sqlite3*`, `*.db`, `*.db-wal`, `*.cfg`, `*.duck`, `*.html` | quick |  |  | T1567.002, T1048 |  |
+| `win_saved_connections` | Which servers do WinSCP, MobaXterm and Remote Desktop have saved? | `%user%\AppData\Roaming\WinSCP.ini`<br>`%programfiles%\WinSCP\WinSCP.ini`<br>`%user%\AppData\Roaming\MobaXterm\MobaXterm.ini`<br>`%user%\Documents\MobaXterm\MobaXterm.ini`<br>`%user%\Documents\Default.rdp` | quick |  |  | T1021, T1048 |  |
 
 ## Every Unix
 
-21 artifacts, 4 without a parser.
+27 artifacts, 10 without a parser.
 
 | Artifact | Question | Paths | Profile | Admin | ATT&CK | Parser |
 |---|---|---|---|---|---|---|
@@ -76,10 +88,16 @@ nobody reads it yet.
 | `nix_shell_history` | What did each user type? | `%user%/.bash_history`<br>`%user%/.zsh_history`<br>`%user%/.sh_history`<br>`%user%/.ash_history`<br>`%user%/.local/share/fish/fish_history` | quick |  | T1059.004, T1070.003 | art_shell_history |
 | `nix_app_history` | What did each user do inside editors, interpreters and database clients? | `%user%/.python_history`<br>`%user%/.mysql_history`<br>`%user%/.psql_history`<br>`%user%/.viminfo`<br>`%user%/.lesshst`<br>`%user%/.sqlite_history`<br>`%user%/.rediscli_history`<br>`%user%/.node_repl_history`<br>`%user%/.dbshell`<br>`%user%/.wget-hsts` | quick |  | T1059 | art_app_history |
 | `nix_ssh_rc` | What runs when somebody logs in over SSH, before their shell? | `/etc/ssh/sshrc`<br>`%user%/.ssh/rc`<br>`%user%/.ssh/environment` | quick |  | T1546.004 | art_persistence |
+| `nix_anydesk` | Who connected with AnyDesk, from which address, and which files were moved? | `%user%/.anydesk/`<br>`/etc/anydesk/`<br>only `*.trace*`, `*.conf`, `*.txt` | quick |  | T1219 |  |
+| `nix_agents` | Is there a MeshAgent or ScreenConnect here, and which server does it obey? | `/usr/local/mesh_services/`<br>`/usr/local/mesh/`<br>`/opt/meshagent/`<br>`/opt/screenconnect*/`<br>`/opt/connectwisecontrol*/`<br>only `*.msh`, `*.log`, `*.txt`, `*.config` | quick |  | T1219 |  |
+| `nix_vnc` | Was a VNC session opened, and when? | `%user%/.vnc/`<br>`%user%/.config/tigervnc/`<br>`%user%/.local/state/tigervnc/`<br>only `*.log`, `config`, `xstartup` | quick |  | T1021.005 |  |
+| `nix_tunnels` | Is there a tunnel that lets somebody in, or traffic out, past the firewall? | `%user%/.cloudflared/`<br>`/etc/cloudflared/`<br>`/usr/local/etc/cloudflared/`<br>`%user%/.config/ngrok/`<br>`%user%/.ngrok2/`<br>`%user%/.vscode/cli/`<br>only `*.yml`, `*.yaml`, `*.json`, `*.log` | quick |  | T1572, T1090 |  |
+| `nix_rclone` | Where was data copied to with rclone? Its file has the destinations. | `%user%/.config/rclone/rclone.conf`<br>`%user%/.rclone.conf` | quick |  | T1567.002 |  |
+| `nix_file_transfer` | What was sent with MEGA or FileZilla, and to which servers? | `%user%/.megaCmd/`<br>`%user%/.config/filezilla/`<br>only `*.log*`, `*.xml`, `*.sqlite3*` | quick |  | T1567.002, T1048 |  |
 
 ## Linux only
 
-24 artifacts, 8 without a parser.
+28 artifacts, 13 without a parser.
 
 | Artifact | Question | Paths | Profile | Admin | ATT&CK | Parser |
 |---|---|---|---|---|---|---|
@@ -87,7 +105,7 @@ nobody reads it yet.
 | `lin_passwords` | Which accounts have a password, and when was it changed? | `/etc/shadow`<br>`/etc/gshadow` | quick | yes | T1003.008 |  |
 | `lin_password_backups` | Which accounts had a password before the last change? | `/etc/shadow-`<br>`/etc/gshadow-` | quick | yes | T1136.001 |  |
 | `lin_sessions` | Who is logged in now? | `/run/utmp` | quick |  | T1078 |  |
-| `lin_executable_hashes` | Is a known malicious program on the disk, or was one of the system replaced? MD5 and SHA-1 of every executable up to 100 MB. | `/` | full |  | T1554, T1036.005 | art_executable_hashes |
+| `lin_executable_hashes` | Is a known malicious program on the disk, or was one of the system replaced? SHA-256 of every executable up to 100 MB. | `/` | full |  | T1554, T1036.005 |  |
 | `lin_journal` | The same, on hosts that only keep the systemd journal. | `/var/log/journal/`<br>`/run/log/journal/` | quick |  | T1078, T1070.002 | art_log_auth, art_log_syslog |
 | `lin_audit_config` | What does auditd watch, and has it been weakened? | `/etc/audit/` | quick | yes | T1562.012 | art_auditd_config |
 | `lin_systemd_units` | Which services and timers start on their own? | `/etc/systemd/system/`<br>`/lib/systemd/system/`<br>`/usr/lib/systemd/system/`<br>`/etc/systemd/user/`<br>only `*.service`, `*.timer` | quick |  | T1543.002, T1053.006 | art_persistence, art_tasks_linux |
@@ -107,10 +125,14 @@ nobody reads it yet.
 | `lin_package_hooks` | Does something run on every update, and where do packages come from? | `/etc/apt/apt.conf`<br>`/etc/apt/apt.conf.d/`<br>`/etc/apt/sources.list`<br>`/etc/apt/sources.list.d/`<br>`/etc/dpkg/dpkg.cfg.d/`<br>`/etc/yum.conf`<br>`/etc/yum.repos.d/`<br>`/etc/yum/pluginconf.d/`<br>`/etc/dnf/dnf.conf`<br>`/etc/dnf/plugins/` | quick |  | T1546.016 | art_persistence |
 | `lin_network_hooks` | What runs when the network comes up? | `/etc/NetworkManager/dispatcher.d/`<br>`/etc/networkd-dispatcher/`<br>`/etc/network/interfaces`<br>`/etc/network/interfaces.d/`<br>`/etc/network/if-pre-up.d/`<br>`/etc/network/if-up.d/`<br>`/etc/network/if-down.d/`<br>`/etc/network/if-post-down.d/`<br>`/etc/dhcp/dhclient-enter-hooks.d/`<br>`/etc/dhcp/dhclient-exit-hooks.d/` | quick |  | T1546 | art_persistence |
 | `lin_polkit` | Who may do privileged things without sudo? | `/etc/polkit-1/rules.d/`<br>`/etc/polkit-1/localauthority/` | quick | yes | T1548 |  |
+| `lin_teamviewer` | Who connected with TeamViewer? | `/opt/teamviewer/logfiles/`<br>`%user%/.local/share/teamviewer*/`<br>only `*.log`, `Connections*.txt`, `tvchatfilecache.db*` | quick |  | T1219 |  |
+| `lin_remote_desktops` | The same, with RustDesk and Splashtop. | `%user%/.local/share/logs/RustDesk/`<br>`%user%/.config/rustdesk/`<br>`/opt/splashtop*/log/`<br>`/opt/splashtop*/config/` | quick |  | T1219 |  |
+| `lin_vpn` | Which private networks does this host join? | `/etc/wireguard/`<br>`/etc/openvpn/`<br>`/etc/netbird/`<br>`/var/lib/zerotier-one/`<br>only `*.conf`, `*.ovpn`, `*.json` | quick | yes | T1572, T1133 |  |
+| `lin_file_transfer` | What was sent with MEGAsync, or with FileZilla installed as a Flatpak? | `%user%/.local/share/data/Mega Limited/MEGAsync/`<br>`%user%/.var/app/org.filezillaproject.Filezilla/`<br>only `*.log*`, `*.db`, `*.db-wal`, `*.xml`, `*.sqlite3*` | quick |  | T1567.002 |  |
 
 ## macOS only
 
-20 artifacts, 20 without a parser.
+22 artifacts, 22 without a parser.
 
 | Artifact | Question | Paths | Profile | Admin | ATT&CK | Parser |
 |---|---|---|---|---|---|---|
@@ -128,6 +150,8 @@ nobody reads it yet.
 | `mac_safari_history` | Which sites did each user visit, and what did they download? | `%user%/Library/Safari/History.db`<br>`%user%/Library/Safari/History.db-wal`<br>`%user%/Library/Safari/History.db-shm`<br>`%user%/Library/Safari/Downloads.plist` | quick | yes | T1189, T1566.002 |  |
 | `mac_chromium_history` | The same, in Chrome and Edge. | `%user%/Library/Application Support/Google/Chrome/`<br>`%user%/Library/Application Support/Microsoft Edge/`<br>only `History`, `History-journal`, `History-wal`, `History-shm` | quick |  | T1189, T1566.002 |  |
 | `mac_firefox_history` | The same, in Firefox. | `%user%/Library/Application Support/Firefox/Profiles/`<br>only `places.sqlite`, `places.sqlite-wal`, `places.sqlite-shm` | quick |  | T1189, T1566.002 |  |
+| `mac_remote_access` | Who connected with TeamViewer or RustDesk, and is there a tunnel of ngrok or cloudflared? | `%user%/Library/Logs/TeamViewer/`<br>`%user%/Library/Logs/RustDesk/`<br>`%user%/Library/Preferences/com.carriez.RustDesk/`<br>`%user%/Library/Application Support/ngrok/`<br>only `*.log`, `*.txt`, `*.toml`, `*.yml`, `*.yaml` | quick |  | T1219, T1572 |  |
+| `mac_megasync` | What was sent with MEGAsync? | `%user%/Library/Application Support/Mega Limited/MEGAsync/`<br>only `*.log*`, `*.db`, `*.db-wal` | quick |  | T1567.002 |  |
 | `mac_os_version` | Which version of macOS is this? | `/System/Library/CoreServices/SystemVersion.plist` | quick |  |  |  |
 | `mac_accounts` | Which local accounts are there, and when were their passwords changed? | `/var/db/dslocal/nodes/Default/users/`<br>`/var/db/dslocal/nodes/Default/groups/admin.plist` | quick | yes | T1136.001, T1003 |  |
 | `mac_install_history` | What was installed, and when? | `/Library/Receipts/InstallHistory.plist` | quick |  | T1072 |  |

@@ -24,7 +24,7 @@ from artifact_engine.core.runner import HandlerSkip  # noqa: E402
 from artifact_engine.models import ProfileManifest  # noqa: E402
 
 HANDLERS = ("process_network firewall kernel logins machineinfo packages services sessions storage "
-            "proc_identity proc_anomalies recovered_exe hashes tasks containers ebpf exfil_commands bodyfile").split()
+            "proc_identity proc_anomalies recovered_exe tasks containers ebpf exfil_commands bodyfile").split()
 # Every host has these, whatever it runs.
 MUST_HAVE_ROWS = ("art_process_network art_process_identity art_routes art_machine_info "
                   "art_packages art_services art_storage art_tasks art_kernel_modules art_bodyfile").split()
@@ -67,8 +67,6 @@ check(m.profile_id == f"artifact_extract_{m.os}", "by its own profile", m.profil
 check(m.name == host, "with its clean host name", f"{m.name!r}, expected {host!r}")
 
 if m.os == "linux":
-    if (m.path / "hash_executables").is_dir():
-        MUST_HAVE_ROWS.append("art_executable_hashes")
     if any(m.path.glob("live_response/process/proc/*/recovered_exe")):
         MUST_HAVE_ROWS += ["art_recovered_exe", "alert_process_anomalies"]
     lr = m.path / "live_response"

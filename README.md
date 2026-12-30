@@ -158,6 +158,15 @@ environment of each process, which may hold passwords; `quick` keeps only variab
 `LD_PRELOAD`. `hash_running_processes.sha256` has the hash of every running program, and
 `hash_executables/` (only `full`) of every executable on the disk.
 
+## Remote access and copies to the outside
+
+What the usual remote support tools, tunnels and copying programs write is collected on every
+system, with the profile of each user and, on Windows, of the accounts that services run as:
+AnyDesk, TeamViewer, ScreenConnect, RustDesk, MeshAgent, ngrok, cloudflared, rclone, MEGA,
+FileZilla, WinSCP and others. [`ARTIFACTS.md`](docs/ARTIFACTS.md) has them all. Many are also used
+honestly. **Some of these files hold saved passwords and tokens**, one more reason to keep the
+archive as what it is.
+
 ## Order of collection
 
 What disappears first is taken first, and nothing is done early that destroys something

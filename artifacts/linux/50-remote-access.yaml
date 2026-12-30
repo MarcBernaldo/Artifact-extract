@@ -1,0 +1,31 @@
+- id: lin_teamviewer
+  question: Who connected with TeamViewer?
+  paths: [/opt/teamviewer/logfiles/, '%user%/.local/share/teamviewer*/']
+  depth: 3
+  filter: ['*.log', 'Connections*.txt', 'tvchatfilecache.db*']
+  attack: [T1219]
+  parser: null
+
+- id: lin_remote_desktops
+  question: The same, with RustDesk and Splashtop.
+  paths: ['%user%/.local/share/logs/RustDesk/', '%user%/.config/rustdesk/', '/opt/splashtop*/log/', '/opt/splashtop*/config/']
+  depth: 3
+  attack: [T1219]
+  parser: null
+
+- id: lin_vpn
+  question: Which private networks does this host join?
+  admin: true
+  paths: [/etc/wireguard/, /etc/openvpn/, /etc/netbird/, /var/lib/zerotier-one/]
+  depth: 3
+  filter: ['*.conf', '*.ovpn', '*.json']
+  attack: [T1572, T1133]
+  parser: null
+
+- id: lin_file_transfer
+  question: What was sent with MEGAsync, or with FileZilla installed as a Flatpak?
+  paths: ['%user%/.local/share/data/Mega Limited/MEGAsync/', '%user%/.var/app/org.filezillaproject.Filezilla/']
+  depth: 4
+  filter: ['*.log*', '*.db', '*.db-wal', '*.xml', '*.sqlite3*']
+  attack: [T1567.002]
+  parser: null

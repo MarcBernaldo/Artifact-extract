@@ -1,0 +1,53 @@
+# Remote access, tunnels and copies to the outside. Some of these files hold saved passwords.
+# Those that log under /var/log are already in nix_logs.
+- id: nix_anydesk
+  question: Who connected with AnyDesk, from which address, and which files were moved?
+  paths: ['%user%/.anydesk/', /etc/anydesk/]
+  depth: 3
+  filter: ['*.trace*', '*.conf', '*.txt']
+  attack: [T1219]
+  parser: null
+
+- id: nix_agents
+  question: Is there a MeshAgent or ScreenConnect here, and which server does it obey?
+  paths: [/usr/local/mesh_services/, /usr/local/mesh/, /opt/meshagent/, '/opt/screenconnect*/', '/opt/connectwisecontrol*/']
+  depth: 3
+  filter: ['*.msh', '*.log', '*.txt', '*.config']
+  attack: [T1219]
+  parser: null
+
+- id: nix_vnc
+  question: Was a VNC session opened, and when?
+  paths: ['%user%/.vnc/', '%user%/.config/tigervnc/', '%user%/.local/state/tigervnc/']
+  depth: 2
+  filter: ['*.log', 'config', 'xstartup']
+  attack: [T1021.005]
+  parser: null
+
+- id: nix_tunnels
+  question: Is there a tunnel that lets somebody in, or traffic out, past the firewall?
+  paths:
+    - '%user%/.cloudflared/'
+    - /etc/cloudflared/
+    - /usr/local/etc/cloudflared/
+    - '%user%/.config/ngrok/'
+    - '%user%/.ngrok2/'
+    - '%user%/.vscode/cli/'
+  depth: 2
+  filter: ['*.yml', '*.yaml', '*.json', '*.log']
+  attack: [T1572, T1090]
+  parser: null
+
+- id: nix_rclone
+  question: Where was data copied to with rclone? Its file has the destinations.
+  paths: ['%user%/.config/rclone/rclone.conf', '%user%/.rclone.conf']
+  attack: [T1567.002]
+  parser: null
+
+- id: nix_file_transfer
+  question: What was sent with MEGA or FileZilla, and to which servers?
+  paths: ['%user%/.megaCmd/', '%user%/.config/filezilla/']
+  depth: 2
+  filter: ['*.log*', '*.xml', '*.sqlite3*']
+  attack: [T1567.002, T1048]
+  parser: null

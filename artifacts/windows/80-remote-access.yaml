@@ -1,0 +1,138 @@
+# Remote access, tunnels and copies to the outside. Whether the tool ran is answered by the
+# execution artifacts; here is what each one writes about who connected and what was sent.
+# Some of these files hold saved passwords.
+- id: win_anydesk
+  question: Who connected with AnyDesk, from which address, and which files were moved?
+  paths: ['%programdata%\AnyDesk\', '%user%\AppData\Roaming\AnyDesk\', '%services%\AppData\Roaming\AnyDesk\']
+  filter: ['*.trace*', '*.conf', '*.txt']
+  attack: [T1219]
+  parser: null
+
+- id: win_teamviewer
+  question: The same, with TeamViewer.
+  paths: ['%programfiles%\TeamViewer\', '%user%\AppData\Roaming\TeamViewer\', '%user%\AppData\Local\TeamViewer\Database\']
+  filter: ['Connections*.txt', 'TeamViewer*_Logfile*', '*.tvc', 'tvchatfilecache.db*']
+  attack: [T1219]
+  parser: null
+
+- id: win_screenconnect
+  question: The same, with ScreenConnect. Which server does its client obey, and is a server of it running here?
+  paths: ['%programdata%\ScreenConnect Client*\', '%programfiles%\ScreenConnect Client*\', '%programfiles%\ScreenConnect\App_Data\', '%programfiles%\ScreenConnect\App_Extensions\']
+  filter: ['*.config', 'Session.db*', 'User.xml', '*.aspx', '*.ashx']
+  attack: [T1219]
+  parser: null
+
+- id: win_rustdesk
+  question: The same, with RustDesk.
+  paths: ['%user%\AppData\Roaming\RustDesk\', '%services%\AppData\Roaming\RustDesk\']
+  filter: ['*.toml', '*.log']
+  attack: [T1219]
+  parser: null
+
+- id: win_splashtop
+  question: The same, with Splashtop.
+  paths: ['%programfiles%\Splashtop\Splashtop Remote\Server\log\', '%programfiles%\Splashtop\Splashtop Remote\Server\db\', '%programdata%\Splashtop\']
+  filter: ['*.log*', '*.txt', '*.sqlite3']
+  attack: [T1219]
+  parser: null
+
+- id: win_agents
+  question: Which other management agents are there, whom do they obey, and what were they told to run?
+  paths:
+    - '%programfiles%\ATERA Networks\AteraAgent\'
+    - '%programfiles%\Mesh Agent\'
+    - '%programfiles%\TacticalAgent\'
+    - '%programfiles%\Level\'
+    - '%programdata%\NinjaRMMAgent\logs\'
+    - '%programdata%\Kaseya\Log\'
+    - '%programdata%\JWrapper-Remote Access\logs\'
+    - '%systemroot%\Action1\'
+  filter: ['*.log*', '*.txt', '*.ini', '*.cfg', '*.config', '*.msh', '*.ps1', '*.bat', '*.cmd']
+  attack: [T1219, T1072]
+  parser: null
+
+- id: win_remote_desktops
+  question: Who connected with the less common ones?
+  paths:
+    - '%programdata%\Ammyy\'
+    - '%programdata%\DWAgent*\'
+    - '%programdata%\LogMeIn\Logs\'
+    - '%programdata%\Remote Utilities\'
+    - '%programfiles%\Remote Utilities - Host\Logs\'
+    - '%programdata%\SupremoRemoteDesktop\Log\'
+    - '%programdata%\ZohoMeeting\'
+    - '%user%\AppData\Local\ZohoMeeting\'
+    - '%system32%\rserver30\'
+    - '%systemroot%\SysWOW64\rserver30\'
+    - '%programdata%\RealVNC-Service\'
+    - '%user%\AppData\Local\RealVNC\'
+    - '%programdata%\TightVNC\Server\Logs\'
+    - '%programfiles%\uvnc bvba\UltraVNC\'
+  filter: ['*.log*', '*.html', '*.htm', '*.conf']
+  attack: [T1219, T1021.005]
+  parser: null
+
+- id: win_openssh
+  question: Who can come in over SSH, and where was SSH used to go from here?
+  paths:
+    - '%programdata%\ssh\sshd_config'
+    - '%programdata%\ssh\administrators_authorized_keys'
+    - '%programdata%\ssh\logs\'
+    - '%user%\.ssh\authorized_keys'
+    - '%user%\.ssh\known_hosts'
+    - '%user%\.ssh\known_hosts.old'
+    - '%user%\.ssh\config'
+  attack: [T1021.004, T1098.004]
+  parser: null
+
+- id: win_tunnels
+  question: Is there a tunnel that lets somebody in, or traffic out, past the firewall?
+  paths:
+    - '%user%\AppData\Local\ngrok\'
+    - '%user%\.ngrok2\'
+    - '%services%\AppData\Local\ngrok\'
+    - '%user%\.cloudflared\'
+    - '%services%\.cloudflared\'
+    - '%user%\.vscode\cli\'
+    - '%programdata%\Tailscale\'
+    - '%user%\AppData\Local\Tailscale\'
+    - '%programdata%\Netbird\'
+    - '%programdata%\ZeroTier\One\'
+    - '%user%\OpenVPN\'
+  filter: ['*.yml', '*.yaml', '*.json', '*.log*', '*.txt', '*.conf', '*.ovpn']
+  attack: [T1572, T1090]
+  parser: null
+
+- id: win_rclone
+  question: Where was data copied to with rclone? Its file has the destinations.
+  paths:
+    - '%user%\.config\rclone\rclone.conf'
+    - '%user%\AppData\Roaming\rclone\rclone.conf'
+    - '%user%\AppData\Local\rclone\rclone.conf'
+    - '%user%\.rclone.conf'
+    - '%services%\.config\rclone\rclone.conf'
+    - '%services%\AppData\Roaming\rclone\rclone.conf'
+    - '%services%\AppData\Local\rclone\rclone.conf'
+    - '%services%\.rclone.conf'
+  attack: [T1567.002]
+  parser: null
+
+- id: win_file_transfer
+  question: What was sent with MEGA, FileZilla and other copying programs, and to which servers?
+  paths:
+    - '%user%\AppData\Local\Mega Limited\MEGAsync\'
+    - '%user%\AppData\Roaming\FileZilla\'
+    - '%programfiles%\FileZilla Server\Logs\'
+    - '%programdata%\filezilla-server\'
+    - '%user%\AppData\Roaming\Cyberduck\'
+    - '%user%\AppData\Roaming\FreeFileSync\Logs\'
+    - '%user%\AppData\Local\Syncthing\'
+  filter: ['*.log*', '*.xml', '*.sqlite3*', '*.db', '*.db-wal', '*.cfg', '*.duck', '*.html']
+  attack: [T1567.002, T1048]
+  parser: null
+
+- id: win_saved_connections
+  question: Which servers do WinSCP, MobaXterm and Remote Desktop have saved?
+  paths: ['%user%\AppData\Roaming\WinSCP.ini', '%programfiles%\WinSCP\WinSCP.ini', '%user%\AppData\Roaming\MobaXterm\MobaXterm.ini', '%user%\Documents\MobaXterm\MobaXterm.ini', '%user%\Documents\Default.rdp']
+  attack: [T1021, T1048]
+  parser: null
