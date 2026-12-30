@@ -23,3 +23,11 @@
   paths: [/run/utmp]
   attack: [T1078]
   parser: null
+
+- id: lin_executable_hashes
+  question: Is a known malicious program on the disk, or was one of the system replaced? MD5 and SHA-1 of every executable up to 100 MB.
+  kind: builtin
+  profiles: [full]
+  paths: [/]
+  attack: [T1554, T1036.005]
+  parser: [art_executable_hashes]

@@ -7,7 +7,7 @@
 # POSIX sh (no bashisms) so it runs on busybox/dash appliances too.
 # Run as root for full coverage; degrades gracefully otherwise.
 
-COLLECTOR_VERSION='0.7.0'
+COLLECTOR_VERSION='0.7.1'
 
 # --- Hostile environment ------------------------------------------------------------
 # The collection holds /etc/shadow: nothing written here may be readable by anyone else.
@@ -36,12 +36,16 @@ esac
 HOME_DIRS='/root /home/*'
 [ "$OS" = macos ] && HOME_DIRS='/var/root /Users/*'
 PASSWD_FILE=/etc/passwd
+PROCFS=/proc
 # Without this, tar on macOS adds a file of its own for each one with extended attributes.
 COPYFILE_DISABLE=1; export COPYFILE_DISABLE
 
 STEP_TIMEOUT=300          # seconds any single command may take
 COPY_TIMEOUT=900          # ... and any single file copy
 BODYFILE_TIMEOUT=1800     # ... and listing the whole filesystem
+HASH_TIMEOUT=1800         # ... and hashing the executables on the disk
+HASH_MAX_MB=100           # ... of which larger ones are left out
+RECOVER_MAX_MB=256        # largest file taken from the memory of a process
 JOURNAL_MAX_MB=1024       # raw journal kept by the quick profile, newest first
 RESERVE_KB=524288         # never fill the destination to the last block
 
@@ -1198,6 +1202,7 @@ live_linux() {
         done
         echo "# end of list"'
     capture_proc
+    recover_programs
 
     # --- Network ---
     if have ss; then
@@ -1224,6 +1229,11 @@ live_linux() {
     # An empty ruleset prints nothing at all, which would read as a failed capture.
     have nft && run_step firewall_nft 'nft list ruleset' "$NET/nft_list_ruleset.txt" volatile sh -c 'nft list ruleset && echo "# end of ruleset"'
     have iptables || have nft || manifest firewall 'iptables|nft' - volatile - 0 '' 0 skipped 'no firewall tooling on this host'
+
+    # --- Processes, the slower part: connections change sooner ---
+    capture_proc_internals
+    recover_open_files
+    hash_running
 
     # --- Sessions / accounts ---
     run_step logins 'last -F -a' "$SYS/last_-a_-F.txt" volatile sh -c 'command -v last >/dev/null 2>&1 || { echo "last not installed"; exit 0; }; last -F -a || last'
@@ -1300,15 +1310,25 @@ live_linux() {
 
 systemd_running() { [ -d /run/systemd/system ]; }
 
+# What the three captures below end with: the hash of every file that find is asked for.
+# shellcheck disable=SC2016,SC2089,SC2090  # expanded by the inner shell, with eval
+HASH_FILES='case "$SHA_TOOL" in
+    sha256sum) find "$@" -exec sha256sum {} + ;;
+    shasum) find "$@" -exec shasum -a 256 {} + ;;
+    openssl) find "$@" -exec openssl dgst -sha256 -r {} + ;;
+    *) find "$@" ;;
+esac'
+
 # status, comm and command line of every process, one folder per PID. Hashing and
 # recording three small files per process one by one would take longer than collecting
 # them, so the manifest carries the hash of a list that carries theirs.
 capture_proc() {
-    export PROC SHA_TOOL
+    # shellcheck disable=SC2090
+    export PROC SHA_TOOL PROCFS HASH_FILES
     run_step process_details '/proc/<pid>/{status,comm,cmdline}' "$PROC/proc.sha256" volatile sh -c '
         mkdir -p "$PROC/proc" && cd "$PROC/proc" || exit 1
-        for p in /proc/[0-9]*; do
-            pid=${p#/proc/}
+        for p in "$PROCFS"/[0-9]*; do
+            pid=${p##*/}
             mkdir "$pid" 2>/dev/null
             cat "$p/status" > "$pid/status.txt" 2>/dev/null
             cat "$p/comm" > "$pid/comm.txt" 2>/dev/null
@@ -1316,12 +1336,181 @@ capture_proc() {
             # It ended before it could be read.
             [ -s "$pid/status.txt" ] || rm -rf "./$pid"
         done 2>/dev/null
-        case "$SHA_TOOL" in
-            sha256sum) find . -type f -exec sha256sum {} + ;;
-            shasum) find . -type f -exec shasum -a 256 {} + ;;
-            openssl) find . -type f -exec openssl dgst -sha256 -r {} + ;;
-            *) find . -type f ;;
-        esac'
+        set -- . -type f; eval "$HASH_FILES"'
+}
+
+# The rest of what the kernel says about each process: what it has open and mapped, who first
+# logged in to start it, and in which container. An environment may hold passwords and tokens,
+# so the quick profile only keeps the variables that answer something.
+capture_proc_internals() {
+    # shellcheck disable=SC2090
+    export PROC SHA_TOOL PROCFS HASH_FILES PROFILE
+    run_step process_internals '/proc/<pid>/{fd,maps,cgroup,loginuid,environ}' "$PROC/proc_internals.sha256" volatile sh -c '
+        mkdir -p "$PROC/proc" && cd "$PROC/proc" || exit 1
+        for p in "$PROCFS"/[0-9]*; do
+            pid=${p##*/}
+            [ -d "$pid" ] || mkdir "$pid" || continue
+            ls -la "$p/fd" > "$pid/fd.txt"
+            cat "$p/maps" > "$pid/maps.txt"
+            cat "$p/cgroup" > "$pid/cgroup.txt"
+            cat "$p/loginuid" > "$pid/loginuid.txt"
+            if [ "$PROFILE" = full ]; then tr "\000" "\n" < "$p/environ" > "$pid/environ.txt"
+            else tr "\000" "\n" < "$p/environ" | grep -a "^\(LD_[A-Z_]*\|HIST[A-Z]*\|SSH_C[A-Z]*\|SUDO_[A-Z]*\|PATH\|PWD\|HOME\|USER\)=" > "$pid/environ_selected.txt"; fi
+        done 2>/dev/null
+        find . -type f -size 0 -exec rm -f {} +
+        find . -type d ! -name . -exec rmdir {} + 2>/dev/null
+        set -- . -type f ! -name status.txt ! -name comm.txt ! -name cmdline.txt ! -name "recovered_*"
+        eval "$HASH_FILES"'
+}
+
+# file_id <file> : what makes two names the same file.
+file_id() {
+    case "$STAT_KIND" in
+        gnu) stat -Lc '%d:%i' "$1" 2>/dev/null ;;
+        bsd) stat -L -f '%d:%i' "$1" 2>/dev/null ;;
+    esac
+}
+
+# recover <path in /proc> <copy> <what it was> <exe|any|program> : a file that has no name left,
+# through the process that still uses it. 'program' leaves out what neither is an ELF nor a script.
+# An update of the system leaves the old libraries in use by everybody, so each is copied once.
+RECOVERED='
+'
+recover() {
+    [ -f "$1" ] || return 0
+    _id=$(file_id "$1")
+    case "$_id:$RECOVERED" in
+        :*) ;;
+        *"
+$_id "*)
+            [ "$4" = exe ] || return 0
+            _id=${RECOVERED#*"
+$_id "}
+            manifest process_recovered "cat $1" - volatile - 0 '' 0 ok "was $3; the same file as ${_id%%
+*}, already copied"
+            return 0 ;;
+    esac
+    if [ "$4" = program ]; then
+        case "$(timed 10 head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" in 7f454c46|2321*) ;; *) return 0 ;; esac
+    fi
+    begin; describe "$1"
+    if [ "$_size" -gt $(( RECOVER_MAX_MB * 1048576 )) ]; then
+        INCOMPLETE=1
+        manifest process_recovered "cat $1" - volatile - 0 '' 0 skipped "was $3; $_size bytes, over the limit of $RECOVER_MAX_MB MB"
+        return 0
+    fi
+    if ! has_room "$_size"; then
+        manifest process_recovered "cat $1" - volatile - 0 '' 0 error "was $3; not enough free space at the destination"
+        return 0
+    fi
+    mkdir -p "${2%/*}" 2>/dev/null
+    _exit=0; _status=ok; _msg="was $3"
+    # It may be growing: never more than the limit.
+    timed "$COPY_TIMEOUT" head -c $(( RECOVER_MAX_MB * 1048576 )) "$1" > "$2" 2>>"$LOGFILE" || {
+        _exit=$?; _status=degraded; _msg="$_msg; exit code $_exit, the process may have ended"; }
+    _bytes=$(wc -c < "$2" 2>/dev/null | tr -d ' '); _bytes=${_bytes:-0}; _sha=''
+    if [ "$_bytes" = 0 ]; then rm -f "$2"; manifest process_recovered "cat $1" - volatile "$_exit" 0 '' 0 degraded "$_msg; nothing could be read"; return 0; fi
+    _sha=$(sha256_of "$2")
+    [ -n "$_id" ] && RECOVERED="$RECOVERED$_id $1
+"
+    manifest process_recovered "cat $1" "$2" volatile "$_exit" "$_bytes" "$_sha" 0 "$_status" "$_msg"
+}
+
+# Programs running from a file that was deleted, or that never was on a disk (memfd). Malware
+# does both, and this is then the only copy there is. So does any update of the system.
+recover_programs() {
+    for p in "$PROCFS"/[0-9]*; do
+        _to=$(readlink "$p/exe" 2>/dev/null) || continue
+        case "$_to" in *' (deleted)'|*/memfd:*) recover "$p/exe" "$PROC/proc/${p##*/}/recovered_exe" "$_to" exe ;; esac
+    done
+}
+# The same for the files they have open and the libraries they have loaded, from the lists of
+# capture_proc_internals. With --profile full, open files of any kind: a log deleted while its
+# service goes on writing to it, for example.
+recover_open_files() {
+    _kind=program; [ "$PROFILE" = full ] && _kind=any
+    # A name with a line break goes on in the next line, so the number is remembered.
+    find "$PROC/proc" -name fd.txt -exec awk '
+        FNR == 1 { fd = "" }
+        / [0-9]+ -> / { split($0, part, " -> "); n = split(part[1], word, " "); fd = word[n] }
+        fd != "" && (/ \(deleted\)$/ || /-> \/memfd:/) { n = split(FILENAME, dir, "/"); print dir[n-1], fd; fd = "" }' {} + >"$LIST" 2>>"$LOGFILE"
+    while read -r _pid _fd <&4; do
+        _from="$PROCFS/$_pid/fd/$_fd"
+        recover "$_from" "$PROC/proc/$_pid/recovered_fd_$_fd" "$(readlink "$_from" 2>/dev/null)" "$_kind"
+    done 4<"$LIST"
+    # address perms offset device inode name: executable mappings, each file once.
+    find "$PROC/proc" -name maps.txt -exec awk '
+        $2 ~ /x/ && $5 > 0 && (/ \(deleted\)$/ || / \/memfd:/) && !seen[$4 " " $5]++ {
+            split($1, a, "-"); sub(/^0+/, "", a[1]); sub(/^0+/, "", a[2])
+            n = split(FILENAME, dir, "/"); print dir[n-1], a[1] "-" a[2] }' {} + >"$LIST" 2>>"$LOGFILE"
+    while read -r _pid _range <&4; do
+        _from="$PROCFS/$_pid/map_files/$_range"
+        recover "$_from" "$PROC/proc/$_pid/recovered_map_$_range" "$(readlink "$_from" 2>/dev/null)" program
+    done 4<"$LIST"
+    rm -f "$LIST"
+}
+
+# The SHA-256 of what is running, read through the process and not through its path, which may
+# lead to another file by now. Each program once, however many processes it has.
+hash_running() {
+    [ -n "$SHA_TOOL" ] || return 0
+    : > "$LIST"; _seen='
+'
+    for p in "$PROCFS"/[0-9]*; do
+        _id=$(file_id "$p/exe")
+        [ -n "$_id" ] || { [ -z "$STAT_KIND" ] && [ -f "$p/exe" ]; } || continue
+        [ -n "$_id" ] && case "$_seen" in *"
+$_id
+"*) continue ;; esac
+        _seen="$_seen$_id
+"
+        printf '%s\n' "$p/exe" >> "$LIST"
+    done
+    export SHA_TOOL LIST
+    run_step process_hashes 'sha256 of /proc/<pid>/exe' "$PROC/hash_running_processes.sha256" volatile sh -c '
+        while IFS= read -r f <&4; do
+            name=$(readlink "$f" 2>/dev/null | tr "\n" "?"); name=${name%\?}
+            case "$SHA_TOOL" in
+                sha256sum) h=$(sha256sum < "$f") ;;
+                sha256) h=$(sha256 -q < "$f") ;;
+                shasum) h=$(shasum -a 256 < "$f") ;;
+                openssl) h=$(openssl dgst -sha256 -r < "$f") ;;
+            esac 2>/dev/null
+            [ -n "$h" ] && printf "%s  %s\n" "${h%% *}" "$name"
+        done 4<"$LIST"
+        echo "# end of list"'
+    rm -f "$LIST"
+}
+
+# MD5 and SHA-1, the ones Artifact Engine reads, of every executable on the disk. The bodyfile
+# already says which files those are, and was taken before reading them all.
+hash_executables() {
+    [ "$PROFILE" = full ] || return 0
+    _bf="$OUT_ROOT/bodyfile/bodyfile.txt"
+    if ! have md5sum || ! have sha1sum || [ ! -s "$_bf" ]; then
+        manifest hash_executables 'md5sum, sha1sum' - disk - 0 '' 0 skipped 'needs md5sum, sha1sum and the bodyfile'
+        return 0
+    fi
+    log 'Hashing the executables on the disk'
+    # A name may have a | in it, so the fields are counted from the end.
+    awk -F'|' -v max=$(( HASH_MAX_MB * 1048576 )) '
+        $(NF-7) ~ /^-.*[xst]/ && $(NF-4) > 0 && $(NF-4) <= max {
+            name = $2; for (i = 3; i <= NF - 9; i++) name = name "|" $i; print name }' "$_bf" >"$LIST" 2>>"$LOGFILE"
+    _dir="$OUT_ROOT/hash_executables"; mkdir -p "$_dir"
+    _limit_was=$STEP_TIMEOUT; STEP_TIMEOUT=$HASH_TIMEOUT
+    # Neither a file that has gone nor one that cannot be read is a failure of the step.
+    run_step hash_executables "md5sum of every executable up to $HASH_MAX_MB MB" "$_dir/hash_executables.md5" disk sh -c '
+        some() { [ $# = 0 ] || { md5sum "$@"; sha1sum "$@" >&5; }; }
+        list=$1; exec 5>"$2"; set --
+        while IFS= read -r f <&4; do
+            [ -f "$f" ] && [ -r "$f" ] || { echo "not hashed, gone or not readable: $f" >&2; continue; }
+            set -- "$@" "$f"
+            [ $# -lt 200 ] || { some "$@"; set --; }
+        done 4<"$list"
+        some "$@"; true' sh "$LIST" "$_dir/hash_executables.sha1"
+    STEP_TIMEOUT=$_limit_was; rm -f "$LIST"
+    begin; _bytes=$(wc -c < "$_dir/hash_executables.sha1" 2>/dev/null | tr -d ' ')
+    manifest hash_executables "sha1sum of the same files" "$_dir/hash_executables.sha1" disk - "${_bytes:-0}" "$(sha256_of "$_dir/hash_executables.sha1")" 0 "$_status" "$_msg"
 }
 
 # capture_containers <docker|podman> : what the runtime says about its containers.
@@ -1527,7 +1716,7 @@ write_metadata
 probe_mounts
 # Volatile first: copying gigabytes changes, and outlives, what is in memory.
 [ "$VOLATILE" = 1 ] && collect_volatile
-[ "$DISK" = 1 ] && { collect_bodyfile; collect_disk; }
+[ "$DISK" = 1 ] && { collect_bodyfile; collect_disk; [ "$OS" = linux ] && hash_executables; }
 [ "$MEMORY" = 1 ] && collect_memory
 
 seal complete

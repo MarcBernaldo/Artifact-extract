@@ -145,8 +145,18 @@ seals both. `schema_version` in `metadata.json` changes when either file changes
 reader would notice. `outcome` is `complete`, `failed` or `interrupted`, and `null` if the
 collector was killed before it could close.
 
-`live_response/process/proc/` holds three small files per process. They have no lines of their
-own: `proc.sha256` lists their hashes, and the manifest has the hash of that list.
+`live_response/process/proc/` holds a folder per process with what the kernel says about it. Those
+small files have no lines of their own: `proc.sha256` and `proc_internals.sha256` list their hashes,
+and the manifest has the hash of each list.
+
+On Linux, a program that runs from a deleted file or only from memory (`memfd`) is copied there as
+`recovered_exe`, and deleted programs or libraries a process still uses as `recovered_fd_*` and
+`recovered_map_*`. An update of the system leaves many of those, so being there proves nothing. But
+**they may be malware**: an antivirus may remove them when the archive is unpacked. With
+`--profile full`, deleted files of any kind that are still open are kept too, and also the whole
+environment of each process, which may hold passwords; `quick` keeps only variables such as
+`LD_PRELOAD`. `hash_running_processes.sha256` has the hash of every running program, and
+`hash_executables/` (only `full`) of every executable on the disk.
 
 ## Order of collection
 
@@ -203,7 +213,8 @@ Files are written only under the output root, but a live collection is never fre
   service and may make Windows discard the oldest existing shadow copy; a temporary link is
   created in `%TEMP%`.
 - Both: running programs leaves its own execution traces, and reading files may update their
-  access times.
+  access times. On Linux `--profile full` reads every executable on the disk to hash it, always
+  after the bodyfile has written the times down.
 - On a host with a rootkit, the native tools this relies on can be made to lie. Take memory
   or a disk image as well when that is a possibility.
 

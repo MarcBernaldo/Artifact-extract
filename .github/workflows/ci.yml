@@ -114,6 +114,7 @@ jobs:
       - uses: actions/checkout@v5
       - name: Collect as root
         run: |
+          python3 tests/start-fileless.py > /tmp/fileless
           rc=0; sudo sh artifact-extract.sh --all --profile full --case CI --operator ci --output /tmp/out || rc=$?
           [ "$rc" = 0 ] || [ "$rc" = 2 ]
           sudo chown -R "$USER" /tmp/out
@@ -130,6 +131,11 @@ jobs:
           assert not failed, f"{len(failed)} step(s) failed"
           PY
           grep -q '|/etc/passwd|' bodyfile/bodyfile.txt
+          read -r gone memory < /tmp/fileless
+          for pid in $gone $memory; do cmp "live_response/process/proc/$pid/recovered_exe" "$(readlink -f "$(command -v sleep)")"; done
+          grep -q '  /memfd:artifact-extract-test' live_response/process/hash_running_processes.sha256
+          grep -q '  /usr/bin/' hash_executables/hash_executables.sha1
+          echo "::notice::recovered: $(grep -c '"action":"process_recovered"' collection_manifest.ndjson), hashed on disk: $(wc -l < hash_executables/hash_executables.md5), slowest: $(sed -n 's/.*"action":"\([^"]*\)".*"duration_ms":\([0-9]*\).*/\2 \1/p' collection_manifest.ndjson | sort -rn | head -n 5 | tr '\n' ',')"
           test -s "[root]/etc/shadow" && test -s live_response/process/ps_-axo_pid_user_lstart_args.txt
           find "[root]/var/log/journal" "[root]/run/log/journal" -type f 2>/dev/null | grep -q .
       - uses: actions/checkout@v5

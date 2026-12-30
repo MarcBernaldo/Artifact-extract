@@ -79,7 +79,7 @@ nobody reads it yet.
 
 ## Linux only
 
-23 artifacts, 8 without a parser.
+24 artifacts, 8 without a parser.
 
 | Artifact | Question | Paths | Profile | Admin | ATT&CK | Parser |
 |---|---|---|---|---|---|---|
@@ -87,6 +87,7 @@ nobody reads it yet.
 | `lin_passwords` | Which accounts have a password, and when was it changed? | `/etc/shadow`<br>`/etc/gshadow` | quick | yes | T1003.008 |  |
 | `lin_password_backups` | Which accounts had a password before the last change? | `/etc/shadow-`<br>`/etc/gshadow-` | quick | yes | T1136.001 |  |
 | `lin_sessions` | Who is logged in now? | `/run/utmp` | quick |  | T1078 |  |
+| `lin_executable_hashes` | Is a known malicious program on the disk, or was one of the system replaced? MD5 and SHA-1 of every executable up to 100 MB. | `/` | full |  | T1554, T1036.005 | art_executable_hashes |
 | `lin_journal` | The same, on hosts that only keep the systemd journal. | `/var/log/journal/`<br>`/run/log/journal/` | quick |  | T1078, T1070.002 | art_log_auth, art_log_syslog |
 | `lin_audit_config` | What does auditd watch, and has it been weakened? | `/etc/audit/` | quick | yes | T1562.012 | art_auditd_config |
 | `lin_systemd_units` | Which services and timers start on their own? | `/etc/systemd/system/`<br>`/lib/systemd/system/`<br>`/usr/lib/systemd/system/`<br>`/etc/systemd/user/`<br>only `*.service`, `*.timer` | quick |  | T1543.002, T1053.006 | art_persistence, art_tasks_linux |

@@ -274,6 +274,79 @@ $SH_UNDER_TEST "$T/requests.sh" linux "$T/passwd" | sed -n 's/^root=1 | file \(.
 check 'the homes in /etc/passwd are added, each once' eq "$(tr '\n' ';' < "$T/homes-asked")" 'homes/one;homes/t[w]o;srv/web site;srv/plain;'
 check '... and none of their paths can leave the output folder' hasnt "$T/homes-asked" '\.\.'
 
+echo 'Processes'
+# A /proc made of files. A real one says "(deleted)" of a file with no name left; here the name
+# itself ends like that, which the collector cannot tell apart.
+P="$T/proc"; F="$T/files"; mkdir -p "$F" "$P/self"
+printf '\177ELF one' > "$F/gone (deleted)"; printf '\177ELF two' > "$F/dropped (deleted)"
+printf '#!/bin/sh\n' > "$F/line
+break (deleted)"
+printf '\177ELF lib' > "$F/lib (deleted)"; echo 'last lines' > "$F/log (deleted)"
+{ printf '\177ELF'; dd if=/dev/zero bs=1024 count=2048 2>/dev/null; } > "$F/huge (deleted)"
+mkfifo "$F/pipe (deleted)"; printf '\177ELF fine' > "$F/normal"
+for _p in 101 102 103 104; do
+    mkdir -p "$P/$_p/fd" "$P/$_p/map_files"
+    printf 'Name:\tp%s\n' "$_p" > "$P/$_p/status"; echo "p$_p" > "$P/$_p/comm"
+    printf 'p%s\000-x\000' "$_p" > "$P/$_p/cmdline"; echo 1000 > "$P/$_p/loginuid"
+    printf 'SECRET=hunter2\000LD_PRELOAD=/tmp/x.so\000' > "$P/$_p/environ"
+    ln -s "$F/normal" "$P/$_p/exe"
+done
+rm "$P/102/exe" "$P/103/exe"; ln -s "$F/gone (deleted)" "$P/102/exe"; ln -s "$F/gone (deleted)" "$P/103/exe"
+mkdir "$P/105"                                    # it ended before it could be read
+ln -s "$F/normal" "$P/104/fd/1"; ln -s "$F/dropped (deleted)" "$P/104/fd/3"; ln -s "$F/log (deleted)" "$P/104/fd/4"
+ln -s "$F/line
+break (deleted)" "$P/104/fd/5"; ln -s "$F/pipe (deleted)" "$P/104/fd/6"; ln -s "$F/huge (deleted)" "$P/104/fd/7"
+cat > "$P/104/maps" <<'MAPS'
+00400000-00401000 r-xp 00000000 08:01 55                         /srv/lib (deleted)
+00401000-00402000 rw-p 00000000 08:01 56                         /srv/data (deleted)
+7f0000000000-7f0000001000 r-xp 00000000 00:00 0                  [vdso]
+MAPS
+cp "$P/104/maps" "$P/103/maps"
+for _p in 103 104; do ln -s "$F/lib (deleted)" "$P/$_p/map_files/400000-401000"; ln -s "$F/log (deleted)" "$P/$_p/map_files/401000-402000"; done
+# shellcheck disable=SC2016  # expanded by the generated script
+PROCESSES='PROCFS='"'$P'"'; RECOVER_MAX_MB=1; LR="$OUT_ROOT/live_response"; PROC="$LR/process"; capture_proc; recover_programs; capture_proc_internals; recover_open_files; hash_running'
+build "$PROCESSES" "$T/proc-artifact-extract.sh"
+run proc; Q="$D/live_response/process"
+check 'a deleted program is recovered from its process' eq "$(cat "$Q/proc/102/recovered_exe" 2>/dev/null)" "$(cat "$F/gone (deleted)")"
+check '... once, saying which others run it' has "$M" 'proc/103/exe.*the same file as .*proc/102/exe'
+check '... and one that is on the disk is not copied' eq "$(find "$Q/proc/101" "$Q/proc/104" -name recovered_exe | wc -l | tr -d ' ')" 0
+check 'a deleted program that is only open is recovered' has "$Q/proc/104/recovered_fd_3" 'ELF two'
+check '... although its name has a line break' has "$Q/proc/104/recovered_fd_5" '#!/bin/sh'
+check 'and a deleted library that is loaded, once' eq "$(find "$Q" -name 'recovered_map_*' | wc -l | tr -d ' ')" 1
+check 'other deleted files are listed, not copied' eq "$([ ! -e "$Q/proc/104/recovered_fd_4" ] && grep -c 'log (deleted)' "$Q/proc/104/fd.txt")" 1
+check 'one over the limit is left out, and said' has "$M" 'proc/104/fd/7.*skipped.*over the limit'
+check 'a pipe does not stop it' eq "$RC" 2
+check 'quick keeps the variables that matter' has "$Q/proc/101/environ_selected.txt" '^LD_PRELOAD=/tmp/x.so'
+check '... and no secrets' eq "$(grep -r hunter2 "$D" | wc -l | tr -d ' ')" 0
+check 'a process that ended leaves nothing' eq "$([ -e "$Q/proc/105" ] && echo there)" ''
+check 'each running program is hashed once' eq "$(grep -c '^[0-9a-f]\{64\}  /' "$Q/hash_running_processes.sha256")" 2
+check '... with the hash of what runs' has "$Q/hash_running_processes.sha256" "^$(sum_of "$F/normal")  .*/normal\$"
+check 'every small file is in one of the lists' eq "$(cat "$Q/proc.sha256" "$Q/proc_internals.sha256" | wc -l | tr -d ' ')" "$(find "$Q/proc" -type f ! -name 'recovered_*' | wc -l | tr -d ' ')"
+check 'no step failed' hasnt "$M" '"status":"error"'
+check 'the manifest is valid JSON' json_ok "$M"
+run proc --profile full; for D in "$T/x-proc"/*; do :; done; Q="$D/live_response/process"
+check 'full also keeps deleted files of any kind' has "$Q/proc/104/recovered_fd_4" 'last lines'
+check '... and the whole environment' has "$Q/proc/101/environ.txt" '^SECRET='
+
+if command -v md5sum >/dev/null 2>&1 && command -v sha1sum >/dev/null 2>&1; then
+    H="$T/bin"; mkdir -p "$H"; echo one > "$H/a|b c"; echo two > "$H/plain"; echo big > "$H/big"; : > "$H/pipe"
+    cat > "$T/bf" <<BODY
+0|$H/a|b c|1|-rwxr-xr-x|0|0|4|1|1|1|0
+0|$H/plain|2|-rw-r--r--|0|0|4|1|1|1|0
+0|$H/big|3|-rwxr-xr-x|0|0|999999999999|1|1|1|0
+0|$H|4|drwxr-xr-x|0|0|4096|1|1|1|0
+0|$H/vanished|5|-rwsr-xr-x|0|0|4|1|1|1|0
+BODY
+    # shellcheck disable=SC2016
+    build 'mkdir "$OUT_ROOT/bodyfile"; cp '"'$T/bf'"' "$OUT_ROOT/bodyfile/bodyfile.txt"; hash_executables; rm "$OUT_ROOT/bodyfile/bodyfile.txt"' "$T/hash-artifact-extract.sh"
+    run hash --profile full
+    check 'the executables on the disk are hashed, and only them' eq "$(cat "$D/hash_executables/hash_executables.md5")" "$(md5sum "$H/a|b c")"
+    check '... with both algorithms' eq "$(cat "$D/hash_executables/hash_executables.sha1")" "$(sha1sum "$H/a|b c")"
+    check '... and one that has gone is not a failure' hasnt "$M" '"status":"error"'
+    run hash
+    check 'and not in the quick profile' eq "$(find "$OUT" -name 'hash_executables*' | wc -l | tr -d ' ')" 0
+fi
+
 echo 'Archive verification'
 # shellcheck disable=SC2016  # expanded by the generated script
 build "copy_artifact '$S/regular'"' ; verify_archive() { _why="tampered"; return 1; }' "$T/bad-artifact-extract.sh"

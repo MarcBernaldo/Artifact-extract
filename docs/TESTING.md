@@ -216,6 +216,15 @@ place of `auth.log`), Debian, SUSE, an old one such as CentOS 7, a server with D
 running, one with an NFS mount whose server has been switched off, and one with several million
 files (the bodyfile should take about a minute per million, and stops at 30).
 
+Before one of the runs, start two harmless processes that look like fileless malware, with
+`python3 tests/start-fileless.py`. It prints two numbers. On a server that has been up for long, or
+was updated without a restart, there will be more like them:
+
+- [ ] `live_response/process/proc/<number>/recovered_exe` is there for both, and equal to `sleep`.
+- [ ] `hash_running_processes.sha256` has a `/memfd:artifact-extract-test`.
+- [ ] No `process_recovered` line is `error`. Note how many there are and how much they take up.
+- [ ] `hash_executables` ended before its limit of 30 minutes, and how long it took.
+
 ### 5.6 ESXi
 
 Not supported yet. [`TESTING_ESXI.md`](TESTING_ESXI.md) explains how to build a host to test on, the
