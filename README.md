@@ -191,6 +191,8 @@ sh tests/test-collector.sh dash
 They cover what decides whether evidence survives: unreadable folders, hidden and non-Latin
 file names, FIFOs and devices, hung commands, a full disk, archive verification, sealing and
 interruption. CI runs them on both PowerShell editions and on dash, bash and busybox.
+It also runs both collectors for real, as administrator and as root, on disposable machines,
+and checks what comes out.
 
 The raw NTFS reader is the one component that cannot be checked by reading its output, so
 it has a regression test that runs against a synthetic volume image — no elevation, no

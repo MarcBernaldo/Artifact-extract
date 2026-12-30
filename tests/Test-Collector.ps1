@@ -169,6 +169,32 @@ try {
     Compress-Collection
     Assert-True (([System.IO.File]::ReadAllText("$outRoot.zip") -eq 'not ours') -and (Test-Path $outRoot)) 'an archive already there is left alone'
 
+    Write-Host "`nLocked files" -ForegroundColor Cyan
+    $names = 'Test-SourceFile', 'Test-Locked', 'Add-DiskFile', 'Add-ShadowFile', 'Add-LockedFiles', 'Copy-LockedEsentutl'
+    & {
+        . ([scriptblock]::Create((($functions | Where-Object { $_.Name -in $names } | ForEach-Object { $_.Extent.Text }) -join "`n")))
+        function Invoke-Step { param($Action, $Category, $Command, $Target, $Script) $copied.Add($Command) }
+        function Copy-ShadowPath { param($Src, $Rel) $t = Join-Path $outRoot "C\$Rel"; New-Item -ItemType Directory (Split-Path $t) -Force | Out-Null; [System.IO.File]::Copy($Src, $t) }
+        function Write-Unreadable { param($Path, $Reason) $unread.Add($Path) }
+        $copied = New-Object 'System.Collections.Generic.List[string]'; $unread = New-Object 'System.Collections.Generic.List[string]'
+        $script:LockedFiles = New-Object 'System.Collections.Generic.List[string]'; $script:IsElevated = $true
+        $outRoot = Join-Path $tmp 'locked-out'
+        $paths = 'held.dat', 'gone.dat', 'free.dat' | ForEach-Object { Join-Path $tmp $_ }
+        foreach ($p in $paths) { [System.IO.File]::WriteAllText($p, 'live', $utf8) }
+        # The stand-in snapshot has the first file and not the second.
+        $snap = @{ Root = Join-Path $tmp 'snap' }
+        $inSnap = Join-Path $snap.Root $paths[0].Substring(3)
+        New-Item -ItemType Directory (Split-Path $inSnap) -Force | Out-Null
+        [System.IO.File]::WriteAllText($inSnap, 'from snapshot', $utf8)
+        $held = $paths[0..1] | ForEach-Object { [System.IO.File]::Open($_, 'Open', 'ReadWrite', 'None') }
+        try { foreach ($p in $paths) { Add-DiskFile -Source $p } } finally { $held | ForEach-Object { $_.Dispose() } }
+        Assert-True ($script:LockedFiles.Count -eq 2 -and $copied.Count -eq 1) 'locked files are put aside, the rest copied' "aside $($script:LockedFiles.Count), copied $($copied.Count)"
+        Add-LockedFiles $snap
+        $got = Join-Path $outRoot "C\$($paths[0].Substring(3))"
+        Assert-True ((Test-Path $got) -and [System.IO.File]::ReadAllText($got) -eq 'from snapshot') 'and taken from the shadow copy'
+        Assert-True ($unread.Count -eq 1 -and $unread[0] -eq $paths[1]) 'one missing there is recorded' "$unread"
+    }
+
     Write-Host "`nInterruption" -ForegroundColor Cyan
     # Stopping a pipeline from outside is what Ctrl+C does.
     $env:AE_TEST_WAIT = Join-Path $tmp 'waiting'

@@ -444,11 +444,28 @@ function Copy-SourceFile {
     [System.IO.File]::Copy($Source, $Target, $true)
 }
 
+# Files on C: that another process holds open exclusively. They are put aside and taken
+# from the shadow copy, where nothing is locked.
+$script:LockedFiles = New-Object 'System.Collections.Generic.List[string]'
+
+function Test-Locked {
+    param([string]$Path)
+    try { [System.IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete').Dispose(); return $false }
+    catch {
+        # ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION. Anything else is left to the copy
+        # itself, which records the reason.
+        return $_.Exception.GetBaseException().HResult -in -2147024864, -2147024863
+    }
+}
+
 # Copy one source file into the C\ tree, preserving its path (C:\x -> <root>\C\x).
 function Add-DiskFile {
     param([Parameter(Mandatory)][string]$Source, [string]$Action = 'file_copy')
     if ($Source -notmatch '^[A-Za-z]:\\') { return }
     if (-not (Test-SourceFile $Source)) { return }
+    if ($script:IsElevated -and $Source -match '^[Cc]:' -and (Test-Locked $Source)) {
+        $script:LockedFiles.Add($Source.Substring(3)); return
+    }
     $drive = $Source.Substring(0, 1).ToUpper()
     $target = Join-Path $outRoot ($drive + $Source.Substring(2))
     Invoke-Step -Action $Action -Category 'disk' -Command ("copy `"$Source`"") -Target $target `
@@ -542,6 +559,18 @@ function Copy-LockedEsentutl {
     $target = Join-Path $outRoot (Join-Path 'C' $Rel)
     Invoke-Step -Action 'esentutl_copy' -Category 'disk' -Command "esentutl /y /vss `"$src`" /d `"$target`"" `
         -Target $target -Script { Invoke-Native -Exe 'esentutl.exe' -Arguments '/y', '/vss', $src, '/d', $target -TimeoutSec 900 }
+}
+
+# The files put aside by Add-DiskFile, from the snapshot or, without one, by esentutl.
+function Add-LockedFiles {
+    param($Snap)
+    foreach ($rel in $script:LockedFiles) {
+        if ($Snap) { Add-ShadowFile $Snap $rel } else { Copy-LockedEsentutl $rel }
+        if (-not (Test-Path -LiteralPath (Join-Path $outRoot (Join-Path 'C' $rel)) -ErrorAction SilentlyContinue)) {
+            Write-Unreadable -Path "C:\$rel" -Reason 'held open by another process and not obtained from a shadow copy'
+        }
+    }
+    $script:LockedFiles.Clear()
 }
 
 # --- Raw NTFS metafile extraction ($MFT, $LogFile) ----------------------------------
@@ -914,6 +943,7 @@ function Collect-Disk {
                 }
                 catch { }
                 if ($readable) { Add-DiskFile -Source $file.FullName -Action 'eventlog_copy' }
+                elseif ($script:IsElevated) { $script:LockedFiles.Add($file.FullName.Substring(3)) }
                 elseif (-not $wevtUsable) { Write-Unreadable -Path $file.FullName -Reason 'log is locked and wevtutil cannot run here' }
             }
         }
@@ -1000,6 +1030,7 @@ function Collect-Disk {
                     'Windows\System32\config\SAM.LOG1', 'Windows\System32\config\SECURITY.LOG1')) {
                 Copy-LockedEsentutl $rel
             }
+            Add-LockedFiles
             # Fallback 2: loaded user hives (NTUSER/UsrClass) need no VSS at all.
             Save-LoadedUserHives
             Write-Log 'Extracting NTFS metafiles ($MFT, $LogFile) by raw volume read...'
@@ -1022,6 +1053,7 @@ function Collect-Disk {
                 Add-ShadowFile $snap 'Windows\AppCompat\Programs\Amcache.hve.LOG1'
                 Add-ShadowFile $snap 'Windows\AppCompat\Programs\Amcache.hve.LOG2'
                 Add-ShadowFile $snap 'Windows\System32\sru\SRUDB.dat'
+                Add-LockedFiles $snap
                 # Background transfer queue - held open by the BITS service
                 Add-ShadowTree $snap 'ProgramData\Microsoft\Network\Downloader' 'qmgr*.db'
                 # Per-user hives (UserAssist / MRU / Shellbags) + browser history
