@@ -120,31 +120,38 @@ else TIMEOUT_KIND=''; fi
 # signal between foreground commands: otherwise Ctrl+C would wait for a hung one.
 CHILD=''
 timed() {
-    _limit="$1"; shift
     case "$TIMEOUT_KIND" in
-        kill) timeout -k 5 "$_limit" "$@" & CHILD=$! ;;
-        plain) timeout "$_limit" "$@" & CHILD=$! ;;
-        *)
-            "$@" & CHILD=$!
-            (
-                _n=0
-                while [ "$_n" -lt "$_limit" ]; do
-                    kill -0 "$CHILD" 2>/dev/null || exit 0
-                    sleep 1; _n=$((_n+1))
-                done
-                kill "$CHILD" 2>/dev/null; sleep 2; kill -9 "$CHILD" 2>/dev/null
-                exit 124
-            ) >/dev/null 2>&1 &
-            _watch=$!
-            wait "$CHILD"; _rc=$?; CHILD=''
-            if [ "$_rc" -gt 128 ]; then wait "$_watch"; [ $? = 124 ] && _rc=124
-            else kill "$_watch" 2>/dev/null; wait "$_watch" 2>/dev/null; fi
-            return "$_rc" ;;
+        kill) timeout -k 5 "$@" & CHILD=$! ;;
+        plain) timeout "$@" & CHILD=$! ;;
+        *) timed_by_shell "$@"; return $? ;;
     esac
     wait "$CHILD"; _rc=$?; CHILD=''
-    # 143: busybox reports the signal it sent instead of 124. 137: the command ignored
-    # the polite signal and had to be killed.
-    case "$_rc" in 137|143) _rc=124 ;; esac
+    case "$_rc" in
+        # 143: busybox reports the signal it sent instead of 124. 137: the command ignored
+        # the polite signal and had to be killed.
+        137|143) _rc=124 ;;
+        # timeout itself failed and ran nothing. Some versions refuse arguments that are
+        # not valid UTF-8, which would let a file escape collection through its name.
+        125) timed_by_shell "$@"; return $? ;;
+    esac
+    return "$_rc"
+}
+timed_by_shell() {
+    _limit="$1"; shift
+    "$@" & CHILD=$!
+    (
+        _n=0
+        while [ "$_n" -lt "$_limit" ]; do
+            kill -0 "$CHILD" 2>/dev/null || exit 0
+            sleep 1; _n=$((_n+1))
+        done
+        kill "$CHILD" 2>/dev/null; sleep 2; kill -9 "$CHILD" 2>/dev/null
+        exit 124
+    ) >/dev/null 2>&1 &
+    _watch=$!
+    wait "$CHILD"; _rc=$?; CHILD=''
+    if [ "$_rc" -gt 128 ]; then wait "$_watch"; [ $? = 124 ] && _rc=124
+    else kill "$_watch" 2>/dev/null; wait "$_watch" 2>/dev/null; fi
     return "$_rc"
 }
 

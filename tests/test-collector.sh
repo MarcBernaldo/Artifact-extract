@@ -86,11 +86,6 @@ check 'a sparse giant is skipped and recorded' has "$M" 'sparse file: 3221225472
 check 'names with spaces' [ -f "$R/tree/sub/a b.txt" ]
 check 'UTF-8 names are kept as they are' has "$M" "$(printf 'caf\303\251')"
 check 'an invalid UTF-8 name is still copied' [ -f "$R/tree/$(printf 'bad\377name')" ]
-[ -f "$R/tree/$(printf 'bad\377name')" ] || {
-    echo "::error::manifest: $(grep 'bad.name' "$M")"
-    echo "::error::log: $(grep -a -i -e 'bad' "$D/collection.log" | head -n 3 | tr '\n' ' ')"
-    echo "::error::tree: $(find "$R/tree" | od -c | grep -a 'b   a   d' | head -n 2) $(cp --version | head -n 1)"
-}
 check 'a name with a line break is not lost silently' has "$M" 'line break'
 if [ "$(id -u)" != 0 ]; then
     check 'an unreadable folder is recorded' has "$M" 'tree_unreadable'
@@ -125,6 +120,11 @@ _t0=$(date +%s); run notimeout; _t1=$(date +%s)
 check 'also without timeout(1)' has "$M" 'stopped after 1s'
 check '... in bounded time' [ $((_t1 - _t0)) -lt 20 ]
 check '... and the run goes on' has "$M" '"action":"after".*"status":"ok"'
+# A timeout(1) that refuses to start the command, as some do with undecodable names.
+mkdir "$T/bin"; printf '#!/bin/sh\ncase "$*" in *regular*) exit 125 ;; esac\nshift 3; exec "$@"\n' > "$T/bin/timeout"; chmod +x "$T/bin/timeout"
+build "timeout() { '$T/bin/timeout' \"\$@\"; }; TIMEOUT_KIND=kill; copy_artifact '$S/regular'" "$T/refuses-artifact-extract.sh"
+run refuses
+check 'a timeout(1) that will not start does not cost the file' has "$M" 'src/regular.*"status":"ok"'
 build "RESERVE_KB=99999999999; copy_artifact '$S/regular'" "$T/full-artifact-extract.sh"
 run full
 check 'a full destination is refused, not filled' has "$M" 'not enough free space'
