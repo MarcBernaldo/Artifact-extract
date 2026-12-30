@@ -1,0 +1,16 @@
+# The machine is the volume folder (C), as with KAPE; the manifest is beside it.
+# Has to be tried before windows_kape, which also matches. By file name, it is.
+id: artifact_extract_windows
+description: "A Windows acquisition collected with Artifact-extract, recognised by the manifest beside its volume; the host name comes from the archive name."
+os: windows
+collector: artifact_extract
+detect:
+  all_of:
+    - exists: "../collection_manifest.ndjson"
+  any_of:
+    - exists: "$MFT"
+    - exists: "Windows/System32"
+machine_name:
+  strategy: acquisition
+  regex: "^(.*?)_windows_\\d{8}T\\d{6}Z"
+  fallback: dir_name

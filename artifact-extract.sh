@@ -7,7 +7,7 @@
 # POSIX sh (no bashisms) so it runs on busybox/dash appliances too.
 # Run as root for full coverage; degrades gracefully otherwise.
 
-COLLECTOR_VERSION='0.2.0'
+COLLECTOR_VERSION='0.3.0'
 
 # --- Hostile environment ------------------------------------------------------------
 # The collection holds /etc/shadow: nothing written here may be readable by anyone else.
@@ -32,7 +32,7 @@ JOURNAL_MAX_MB=1024       # raw journal kept by the quick profile, newest first
 RESERVE_KB=524288         # never fill the destination to the last block
 
 # --- Defaults / flag parsing (categories additive; default = disk only) -------------
-DISK=0; VOLATILE=0; MEMORY=0; PROFILE='quick'; OUTPUT=''; KEEP_FOLDER=0
+DISK=0; VOLATILE=0; MEMORY=0; PROFILE='quick'; OUTPUT=''; KEEP_FOLDER=0; CASE_ID=''; OPERATOR=''
 
 usage() {
     cat <<EOF
@@ -40,12 +40,15 @@ Artifact-extract $COLLECTOR_VERSION - native DFIR collector (Linux)
 
 Usage: sh artifact-extract.sh [--disk] [--volatile] [--memory] [--all]
                               [--profile quick|full] [--output <path>] [--keep-folder]
+                              [--case <id>] [--operator <name>]
 
   (no flags)     disk only ([root]/)          --volatile     live captures
   --disk         disk artifacts, explicit      --memory       memory image (stub in v1)
   --all          disk + volatile + memory      --profile      collection depth
   --output       destination root              --keep-folder  keep uncompressed folder
                  (default: <script dir>/result)
+  --case         case or ticket number   --operator     who is collecting
+                 (both only recorded in metadata.json)
   --help         this message
 
 Exit codes: 0 completed, 1 could not start, 2 completed with gaps (see the manifest),
@@ -62,9 +65,12 @@ while [ $# -gt 0 ]; do
         --volatile) VOLATILE=1 ;;
         --memory) MEMORY=1 ;;
         --all) DISK=1; VOLATILE=1; MEMORY=1 ;;
-        --profile|--output)
+        --profile|--output|--case|--operator)
             [ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 64; }
-            if [ "$1" = --profile ]; then PROFILE="$2"; else OUTPUT="$2"; fi
+            case "$1" in
+                --profile) PROFILE="$2" ;; --output) OUTPUT="$2" ;;
+                --case) CASE_ID="$2" ;; --operator) OPERATOR="$2" ;;
+            esac
             shift ;;
         --keep-folder) KEEP_FOLDER=1 ;;
         --help|-h) usage; exit 0 ;;
@@ -495,87 +501,197 @@ collect_disk() {
     copy_tree /etc/profile.d 1
 }
 
+# The files below are named the way UAC names them - the command, with its spaces turned
+# into underscores - because that is what Artifact Engine reads. The name says what was
+# run, so a command that differs from UAC's gets a different name.
 collect_volatile() {
     log 'Collecting volatile artifacts (live captures)'
     LR="$OUT_ROOT/live_response"
+    SYS="$LR/system"; NET="$LR/network"; PROC="$LR/process"
 
-    # --- System ---
-    run_step system_info 'uname -a' "$LR/system/uname.txt" volatile uname -a
+    # --- Clock, before anything else, so every other capture can be placed against it ---
+    run_step date 'date' "$SYS/date.txt" volatile date
     # Exported and consumed as %s arguments: these come from the host's timezone data,
     # which root can craft, and a double-quoted body would let the child shell re-parse
     # their contents as code.
     export TZ_NAME UTC_OFFSET
-    run_step date_utc 'date -u' "$LR/system/date_utc.txt" volatile sh -c 'date -u; printf "tz=%s offset=%s
+    run_step date_utc 'date -u' "$SYS/date_utc.txt" volatile sh -c 'date -u; printf "tz=%s offset=%s
 " "$TZ_NAME" "$UTC_OFFSET"'
-    run_step uptime 'uptime' "$LR/system/uptime.txt" volatile sh -c 'uptime 2>/dev/null; echo; cat /proc/uptime 2>/dev/null'
 
-    # --- Processes (incl. per-PID /proc detail to flag deleted/fileless binaries) ---
-    run_step processes 'ps -ef' "$LR/process/ps.txt" volatile ps -ef
-    run_step process_tree 'ps auxww' "$LR/process/ps_auxww.txt" volatile ps auxww
-    run_step proc_detail '/proc/<pid>/{exe,cmdline,cwd}' "$LR/process/proc_detail.txt" volatile sh -c '
-        for p in /proc/[0-9]*; do
-          pid=${p#/proc/}
-          exe=$(readlink "$p/exe" 2>/dev/null | tr "\n\t" "  ")
-          cwd=$(readlink "$p/cwd" 2>/dev/null | tr "\n\t" "  ")
-          cmd=$(tr "\000\n\t" "   " < "$p/cmdline" 2>/dev/null)
-          [ -n "$exe$cmd" ] && printf "PID=%s EXE=%s CWD=%s CMD=%s\n" "$pid" "$exe" "$cwd" "$cmd"
+    # --- Processes ---
+    # Listed before the captures below start processes of their own.
+    if ps -axo pid,user,lstart,args >/dev/null 2>&1; then
+        run_step processes 'ps -axo pid,user,lstart,args' "$PROC/ps_-axo_pid_user_lstart_args.txt" volatile ps -axo pid,user,lstart,args
+        run_step process_cgroups 'ps -axo pid,user,cgroup' "$PROC/ps_-axo_pid_user_cgroup.txt" volatile ps -axo pid,user,cgroup
+        run_step process_tree 'ps -ef' "$PROC/ps_-ef.txt" volatile ps -ef
+        run_step process_usage 'ps auxwww' "$PROC/ps_auxwww.txt" volatile ps auxwww
+    else
+        # busybox ps knows none of these options. The /proc captures below cover it.
+        run_step processes 'ps' "$PROC/ps.txt" volatile ps
+    fi
+    # Kernel threads have no exe and processes come and go, so ls always complains.
+    run_step process_exe 'ls -l /proc/<pid>/exe' "$PROC/running_processes_full_paths.txt" volatile sh -c 'ls -l /proc/[0-9]*/exe 2>/dev/null; true'
+    run_step process_cwd 'ls -l /proc/<pid>/cwd' "$PROC/ls_-l_proc_pid_cwd.txt" volatile sh -c 'ls -l /proc/[0-9]*/cwd 2>/dev/null; true'
+    # In /proc and in neither of two listings taken around it, and still there: not a
+    # process that merely started or ended in between.
+    run_step hidden_processes 'compare /proc with ps' "$PROC/hidden_pids_for_ps_command.txt" volatile sh -c '
+        list() { ps ax 2>/dev/null || ps; }
+        pids() { list | awk "{ for (i = 1; i <= 2; i++) if (\$i ~ /^[0-9]+\$/) { print \$i; break } }"; }
+        a=" $(pids | tr "\n" " ") "
+        set -- /proc/[0-9]*
+        b=" $(pids | tr "\n" " ") "
+        for p do
+            pid=${p#/proc/}
+            case "$a$b" in *" $pid "*) continue ;; esac
+            [ -d "$p" ] && echo "$pid"
         done
-        true'
+        echo "# end of list"'
+    capture_proc
 
     # --- Network ---
-    if have ss; then run_step network 'ss -tunap' "$LR/network/connections.txt" volatile ss -tunap
-    elif have netstat; then run_step network 'netstat -tunap' "$LR/network/connections.txt" volatile netstat -tunap
+    if have ss; then
+        run_step network_tcp 'ss -tanp' "$NET/ss_-tanp.txt" volatile ss -tanp
+        run_step network_udp 'ss -uanp' "$NET/ss_-uanp.txt" volatile ss -uanp
+    elif have netstat; then run_step network 'netstat -anp' "$NET/netstat_-anp.txt" volatile netstat -anp
     else manifest network 'ss|netstat' - volatile - 0 '' 0 skipped 'no ss/netstat available'; fi
     if have ip; then
-        run_step interfaces 'ip addr' "$LR/network/interfaces.txt" volatile ip addr
-        run_step routes 'ip route' "$LR/network/routes.txt" volatile ip route
-        run_step arp_cache 'ip neigh' "$LR/network/arp.txt" volatile ip neigh
-    elif have ifconfig; then
-        run_step interfaces 'ifconfig -a' "$LR/network/interfaces.txt" volatile ifconfig -a
+        run_step interfaces 'ip addr show' "$NET/ip_addr_show.txt" volatile ip addr show
+        run_step routes 'ip route show' "$NET/ip_route_show.txt" volatile ip route show
+        # Policy routing and VPN tables live outside the main one.
+        run_step routes_all 'ip route show table all' "$NET/ip_route_show_table_all.txt" volatile ip route show table all
+        run_step arp_cache 'ip neighbor show' "$NET/ip_neighbor_show.txt" volatile ip neighbor show
+    else
+        have ifconfig && run_step interfaces 'ifconfig -a' "$NET/ifconfig_-a.txt" volatile ifconfig -a
+        have arp && run_step arp_cache 'arp -a' "$NET/arp_-a.txt" volatile arp -a
+        have netstat && run_step routes 'netstat -rn' "$NET/netstat_-rn.txt" volatile netstat -rn
     fi
-    # An absent firewall is a finding in itself, so say so rather than leaving the
-    # capture empty - an empty file is indistinguishable from a failed one.
-    run_step firewall 'iptables/nft ruleset' "$LR/network/firewall.txt" volatile sh -c '
-        _fw=0
-        command -v iptables >/dev/null 2>&1 && { echo "# iptables"; iptables -L -n -v || echo "# iptables failed: exit $?"; echo; _fw=1; }
-        command -v nft >/dev/null 2>&1 && { echo "# nftables"; nft list ruleset || echo "# nft failed: exit $?"; _fw=1; }
-        [ "$_fw" -eq 0 ] && echo "# no firewall tooling present (iptables/nft not installed)"
-        true'
-    run_step listening 'lsof -nP -iTCP -sTCP:LISTEN' "$LR/network/listening.txt" volatile sh -c 'command -v lsof >/dev/null 2>&1 || { echo "lsof not available"; exit 0; }; lsof -nP -iTCP -sTCP:LISTEN || echo "# lsof found nothing or failed: exit $?"'
+    # An absent firewall is a finding in itself, so it gets a line of its own.
+    if have iptables; then
+        run_step firewall 'iptables -L -v -n' "$NET/iptables_-L_-v_-n.txt" volatile iptables -L -v -n
+        run_step firewall_nat 'iptables -t nat -L -v -n' "$NET/iptables_-t_nat_-L_-v_-n.txt" volatile iptables -t nat -L -v -n
+    fi
+    # An empty ruleset prints nothing at all, which would read as a failed capture.
+    have nft && run_step firewall_nft 'nft list ruleset' "$NET/nft_list_ruleset.txt" volatile sh -c 'nft list ruleset && echo "# end of ruleset"'
+    have iptables || have nft || manifest firewall 'iptables|nft' - volatile - 0 '' 0 skipped 'no firewall tooling on this host'
 
     # --- Sessions / accounts ---
-    run_step logins 'last -F -a' "$LR/system/last.txt" volatile sh -c 'command -v last >/dev/null 2>&1 || { echo "last not installed"; exit 0; }; last -F -a || last'
-    run_step failed_logins 'lastb -F -a' "$LR/system/lastb.txt" volatile sh -c '
+    run_step logins 'last -F -a' "$SYS/last_-a_-F.txt" volatile sh -c 'command -v last >/dev/null 2>&1 || { echo "last not installed"; exit 0; }; last -F -a || last'
+    have last && run_step logins_short 'last' "$SYS/last.txt" volatile last
+    run_step failed_logins 'lastb' "$SYS/lastb.txt" volatile sh -c '
         command -v lastb >/dev/null 2>&1 || { echo "lastb not installed"; exit 0; }
         [ -e /var/log/btmp ] || { echo "no /var/log/btmp on this host"; exit 0; }
-        lastb -F -a || lastb'
-    run_step who 'who -a' "$LR/system/who.txt" volatile sh -c 'who -a || who'
+        lastb'
+    # Nobody logged in is an answer, not a failure.
+    run_step who 'who -T' "$SYS/who_-T.txt" volatile sh -c '{ who -T 2>/dev/null || who; } && echo "# end of list"'
     # shellcheck disable=SC2016  # an awk program
-    run_step uid0_accounts 'awk UID0 /etc/passwd' "$LR/system/uid0_accounts.txt" volatile awk -F: '$3==0{print $1}' /etc/passwd
+    run_step uid0_accounts 'awk UID0 /etc/passwd' "$SYS/uid0_accounts.txt" volatile awk -F: '$3==0{print $1}' /etc/passwd
+
+    # --- System ---
+    run_step system_info 'uname -a' "$SYS/uname_-a.txt" volatile uname -a
+    run_step uptime 'uptime' "$SYS/uptime.txt" volatile sh -c 'uptime 2>/dev/null; echo; cat /proc/uptime 2>/dev/null'
+    have free && run_step memory_usage 'free' "$SYS/free.txt" volatile free
+    have hostnamectl && systemd_running && run_step host_identity 'hostnamectl' "$NET/hostnamectl.txt" volatile hostnamectl
+    have lscpu && run_step cpu 'lscpu' "$LR/hardware/lscpu.txt" volatile lscpu
+
+    # --- Kernel ---
+    if [ -r /proc/modules ]; then
+        run_step modules 'lsmod' "$SYS/lsmod.txt" volatile sh -c 'lsmod 2>/dev/null || { echo "Module Size Used by"; cat /proc/modules; }; echo'
+    else manifest modules 'lsmod' - volatile - 0 '' 0 skipped 'no loadable module support, or /proc/modules is not readable'; fi
+    run_step kernel_taint 'cat /proc/sys/kernel/tainted' "$SYS/cat_proc_sys_kernel_tainted.txt" volatile cat /proc/sys/kernel/tainted
+    run_step core_pattern 'cat /proc/sys/kernel/core_pattern' "$SYS/core_pattern.txt" volatile cat /proc/sys/kernel/core_pattern
+    [ "$IS_ROOT" = 1 ] && have bpftool && run_step ebpf_programs 'bpftool prog list' "$SYS/bpftool_prog_list.txt" volatile sh -c 'bpftool prog list && echo'
+    [ "$IS_ROOT" = 1 ] && [ -d /sys/fs/bpf ] && run_step ebpf_pinned 'ls -la /sys/fs/bpf' "$SYS/ls_-la_sys_fs_bpf.txt" volatile ls -la /sys/fs/bpf
+
+    # --- Storage ---
+    run_step mounts 'mount' "$LR/storage/mount.txt" volatile mount
+    # df asks every filesystem, so with a dead one it is limited to the local ones.
+    if [ -z "$DEAD_MOUNTS" ]; then run_step disk_usage 'df' "$LR/storage/df.txt" volatile sh -c 'df; [ $? -le 1 ]'
+    else run_step disk_usage 'df -l' "$LR/storage/df.txt" volatile sh -c 'df -l; [ $? -le 1 ]'; fi
+    [ "$IS_ROOT" = 1 ] && have blkid && run_step filesystems 'blkid' "$LR/storage/blkid.txt" volatile sh -c 'blkid; echo "# exit $?"'
 
     # --- Persistence live views ---
+    if systemd_running && have systemctl; then
+        run_step services 'systemctl list-units' "$SYS/systemctl_list-units.txt" volatile systemctl list-units --no-pager --full
+        run_step unit_files 'systemctl list-unit-files' "$SYS/systemctl_list-unit-files.txt" volatile systemctl list-unit-files --no-pager --full
+        run_step timers 'systemctl list-timers --all' "$SYS/systemctl_list-timers_--all.txt" volatile systemctl list-timers --all --no-pager --full
+    fi
     # Most accounts have no crontab, and crontab -l exits non-zero for each of them;
     # without the trailing true the last such account would fail the whole step.
-    run_step crontab_all 'crontab -l per user' "$LR/system/crontabs.txt" volatile sh -c '
+    run_step crontab_all 'crontab -l per user' "$SYS/crontabs.txt" volatile sh -c '
         cut -d: -f1 /etc/passwd 2>/dev/null | while IFS= read -r u; do
           c=$(crontab -l -u "$u" 2>/dev/null)
           [ -n "$c" ] && printf "### %s\n%s\n\n" "$u" "$c"
         done
         echo "# accounts with no crontab are omitted"
         true'
-    run_step journal_json 'journalctl -o json (recent)' "$LR/system/journal.json" volatile sh -c 'command -v journalctl >/dev/null 2>&1 && journalctl --no-pager -o json -n 20000 || echo "{}"'
+    # Implants favour sockets where anybody can write.
+    run_step socket_files 'find /tmp /var/tmp /dev/shm -type s' "$SYS/socket_files.txt" volatile sh -c 'find /tmp /var/tmp /dev/shm -type s 2>/dev/null; echo "# end of list"'
+    run_step journal_json 'journalctl -o json (recent)' "$SYS/journal.json" volatile sh -c 'command -v journalctl >/dev/null 2>&1 && journalctl --no-pager -o json -n 20000 || echo "{}"'
+
+    # --- Installed software ---
+    if have dpkg; then run_step packages 'dpkg -l' "$LR/packages/dpkg_-l.txt" volatile dpkg -l
+    elif have rpm; then
+        run_step packages 'rpm -q -a --queryformat' "$LR/packages/rpm_-q_-a_--queryformat_installtime_name_version_release.txt" volatile \
+            rpm -q -a --queryformat '%{INSTALLTIME}~%{NAME}~%{VERSION}-%{RELEASE}\n'
+    elif have apk; then run_step packages 'apk info -v' "$LR/packages/apk_info_-v.txt" volatile apk info -v
+    else manifest packages 'dpkg|rpm|apk' - volatile - 0 '' 0 skipped 'no known package manager'; fi
+
+    capture_containers docker
+    capture_containers podman
+    [ -f /.dockerenv ] && manifest inside_container '/.dockerenv' - volatile - 0 '' 0 ok 'the collector is running inside a container: this is not the view from the host'
 
     if [ "$PROFILE" = full ]; then
-        run_step modules 'lsmod' "$LR/system/lsmod.txt" volatile sh -c 'lsmod 2>/dev/null || cat /proc/modules'
-        run_step mounts 'mount' "$LR/system/mounts.txt" volatile sh -c 'mount; echo; cat /proc/mounts 2>/dev/null'
-        [ -d /run/systemd/system ] && have systemctl && run_step services 'systemctl list-units' "$LR/system/services.txt" volatile systemctl list-units --type=service --no-pager
-        [ -d /run/systemd/system ] && have systemctl && run_step timers 'systemctl list-timers' "$LR/system/timers.txt" volatile systemctl list-timers --all --no-pager
-        run_step packages 'dpkg -l / rpm -qa' "$LR/system/packages.txt" volatile sh -c 'command -v dpkg >/dev/null 2>&1 && dpkg -l 2>/dev/null || { command -v rpm >/dev/null 2>&1 && rpm -qa 2>/dev/null; } || echo "no dpkg/rpm"'
-        run_step open_files 'lsof -nP' "$LR/system/lsof.txt" volatile sh -c 'command -v lsof >/dev/null 2>&1 || { echo "lsof unavailable"; exit 0; }; lsof -nP || echo "# lsof reported errors: exit $?"'
-        run_step auditd_status 'auditctl -s/-l' "$LR/system/auditd.txt" volatile sh -c 'command -v auditctl >/dev/null 2>&1 && { auditctl -s; echo; auditctl -l; } || echo "auditctl unavailable or refused"'
-        run_step containers 'docker ps -a' "$LR/system/containers.txt" volatile sh -c 'command -v docker >/dev/null 2>&1 && { docker ps -a || echo "# docker failed: exit $?"; }; [ -f /.dockerenv ] && echo "INSIDE CONTAINER (/.dockerenv present)"; true'
-        run_step staging_recent 'recent files /tmp /dev/shm /var/tmp' "$LR/system/staging_recent.txt" volatile sh -c 'find /tmp /dev/shm /var/tmp -type f -mtime -7 2>/dev/null | head -n 500'
+        have lsof && run_step open_files 'lsof -nPl' "$PROC/lsof_-nPl.txt" volatile sh -c 'lsof -nPl || echo "# lsof reported errors: exit $?"'
+        have auditctl && [ "$IS_ROOT" = 1 ] && run_step auditd_status 'auditctl -s/-l' "$SYS/auditd.txt" volatile sh -c 'auditctl -s; echo; auditctl -l; true'
+        run_step staging_recent 'recent files /tmp /dev/shm /var/tmp' "$SYS/staging_recent.txt" volatile sh -c 'find /tmp /dev/shm /var/tmp -type f -mtime -7 2>/dev/null | head -n 500; echo "# end of list"'
     fi
+}
+
+systemd_running() { [ -d /run/systemd/system ]; }
+
+# status, comm and command line of every process, one folder per PID. Hashing and
+# recording three small files per process one by one would take longer than collecting
+# them, so the manifest carries the hash of a list that carries theirs.
+capture_proc() {
+    export PROC SHA_TOOL
+    run_step process_details '/proc/<pid>/{status,comm,cmdline}' "$PROC/proc.sha256" volatile sh -c '
+        mkdir -p "$PROC/proc" && cd "$PROC/proc" || exit 1
+        for p in /proc/[0-9]*; do
+            pid=${p#/proc/}
+            mkdir "$pid" 2>/dev/null
+            cat "$p/status" > "$pid/status.txt" 2>/dev/null
+            cat "$p/comm" > "$pid/comm.txt" 2>/dev/null
+            tr "\000" "\n" < "$p/cmdline" > "$pid/cmdline.txt" 2>/dev/null
+            # It ended before it could be read.
+            [ -s "$pid/status.txt" ] || rm -rf "./$pid"
+        done 2>/dev/null
+        case "$SHA_TOOL" in
+            sha256sum) find . -type f -exec sha256sum {} + ;;
+            shasum) find . -type f -exec shasum -a 256 {} + ;;
+            openssl) find . -type f -exec openssl dgst -sha256 -r {} + ;;
+            *) find . -type f ;;
+        esac'
+}
+
+# capture_containers <docker|podman> : what the runtime says about its containers.
+capture_containers() {
+    have "$1" || return 0
+    _rt="$1"
+    # The client is often installed on hosts where nothing is listening.
+    if ! timed 30 "$_rt" ps -q >/dev/null 2>&1; then
+        manifest containers "$_rt ps" - volatile - 0 '' 0 degraded "$_rt is installed but its service does not answer"
+        return 0
+    fi
+    run_step containers "$_rt container ls --all --size" "$LR/containers/${_rt}_container_ls_--all_--size.txt" volatile "$_rt" container ls --all --size
+    run_step container_images "$_rt image ls --all" "$LR/containers/${_rt}_image_ls_--all.txt" volatile "$_rt" image ls --all
+    [ "$PROFILE" = full ] || return 0
+    _running=" $("$_rt" ps -q 2>/dev/null | tr '\n' ' ') "
+    for _id in $("$_rt" ps -a -q 2>/dev/null); do
+        run_step container_inspect "$_rt inspect $_id" "$LR/containers/${_rt}_inspect_$_id.txt" volatile "$_rt" inspect "$_id"
+        # shellcheck disable=SC2016  # expanded by the inner shell
+        run_step container_diff "$_rt diff $_id" "$LR/containers/${_rt}_diff_$_id.txt" volatile sh -c '"$1" diff "$2" && echo' sh "$_rt" "$_id"
+        case "$_running" in *" $_id "*) run_step container_top "$_rt top $_id" "$LR/containers/${_rt}_top_$_id.txt" volatile "$_rt" top "$_id" ;; esac
+    done
 }
 
 collect_memory() {
@@ -651,9 +767,49 @@ compress_collection() {
     else log '  archive verified'; fi
 }
 
+json_or_null() { if [ -n "$1" ]; then printf '"%s"' "$(json_escape "$1")"; else printf null; fi; }
+
+# write_metadata [outcome] : written at the start, so a killed run still says what it was,
+# and again at the end with how it went.
+write_metadata() {
+    _fin=null; _out=null
+    [ -n "$1" ] && { _fin="\"$(date -u '+%Y-%m-%dT%H:%M:%SZ')\""; _out="\"$1\""; }
+    cat > "$OUT_ROOT/metadata.json" <<EOF
+{
+  "schema_version": 1,
+  "collector": "artifact-extract",
+  "collector_version": "$COLLECTOR_VERSION",
+  "collector_sha256": $SCRIPT_SHA,
+  "host": "$(json_escape "$HOSTNAME_V")",
+  "os_name": "$(json_escape "$OSNAME")",
+  "kernel": "$(json_escape "$KERNEL")",
+  "user": "$(json_escape "$(id -un 2>/dev/null)")",
+  "root": $([ "$IS_ROOT" = 1 ] && echo true || echo false),
+  "timezone": "$(json_escape "$TZ_NAME")",
+  "utc_offset": "$(json_escape "$UTC_OFFSET")",
+  "started_utc": "$START_UTC",
+  "finished_utc": $_fin,
+  "outcome": $_out,
+  "steps": {"ok": $C_OK, "degraded": $C_DEGRADED, "error": $C_ERR, "skipped": $C_SKIP},
+  "case_id": $(json_or_null "$CASE_ID"),
+  "operator": $(json_or_null "$OPERATOR"),
+  "profile": "$PROFILE",
+  "categories": "$(echo "$SELECTED" | sed 's/^ //')",
+  "keep_folder": $([ "$KEEP_FOLDER" = 1 ] && echo true || echo false),
+  "output_root": "$(json_escape "$OUTPUT")",
+  "output_on_source": $ON_SOURCE,
+  "output_free_kb": ${FREE_KB:-null}
+}
+EOF
+}
+
 # Seal the manifest. Nothing may append to it afterwards.
+# seal <complete|interrupted> : the last line of the manifest carries the hash of
+# metadata.json, so the manifest's own seal covers it too.
 seal() {
     rm -rf "$WORK"
+    write_metadata "$1"
+    manifest collection_end "$1" "$OUT_ROOT/metadata.json" meta - "$(wc -c < "$OUT_ROOT/metadata.json" | tr -d ' ')" "$(sha256_of "$OUT_ROOT/metadata.json")" 0 ok
     MANIFEST_SHA=$(sha256_of "$MANIFEST")
     [ -n "$MANIFEST_SHA" ] && printf '%s  collection_manifest.ndjson\n' "$MANIFEST_SHA" > "$OUT_ROOT/manifest.sha256"
     log "Done | ok=$C_OK degraded=$C_DEGRADED error=$C_ERR skipped=$C_SKIP | $(( C_BYTES / 1048576 )) MB"
@@ -667,7 +823,7 @@ interrupted() {
     [ -n "$CHILD" ] && kill "$CHILD" 2>/dev/null
     manifest collection_interrupted "signal $1" - meta - 0 '' 0 error 'stopped before finishing; the step in progress may have left a partial file with no entry of its own'
     log "Interrupted ($1) - sealing what was collected" WARN
-    seal
+    seal interrupted
     printf '\nPartial collection in: %s\n' "$OUT_ROOT"
     exit 2
 }
@@ -708,34 +864,14 @@ ON_SOURCE=false
 SCRIPT_SHA=null
 case "$0" in *artifact-extract*) [ -f "$0" ] && [ -n "$SHA_TOOL" ] && SCRIPT_SHA="\"$(sha256_of "$0")\"" ;; esac
 KERNEL=$(uname -r 2>/dev/null); OSNAME=$(uname -s 2>/dev/null)
-cat > "$OUT_ROOT/metadata.json" <<EOF
-{
-  "collector": "artifact-extract",
-  "collector_version": "$COLLECTOR_VERSION",
-  "collector_sha256": $SCRIPT_SHA,
-  "host": "$(json_escape "$HOSTNAME_V")",
-  "os_name": "$(json_escape "$OSNAME")",
-  "kernel": "$(json_escape "$KERNEL")",
-  "user": "$(json_escape "$(id -un 2>/dev/null)")",
-  "root": $([ "$IS_ROOT" = 1 ] && echo true || echo false),
-  "timezone": "$(json_escape "$TZ_NAME")",
-  "utc_offset": "$(json_escape "$UTC_OFFSET")",
-  "started_utc": "$START_UTC",
-  "profile": "$PROFILE",
-  "categories": "$(echo "$SELECTED" | sed 's/^ //')",
-  "keep_folder": $([ "$KEEP_FOLDER" = 1 ] && echo true || echo false),
-  "output_root": "$(json_escape "$OUTPUT")",
-  "output_on_source": $ON_SOURCE,
-  "output_free_kb": ${FREE_KB:-null}
-}
-EOF
+write_metadata
 
 probe_mounts
 [ "$DISK" = 1 ] && collect_disk
 [ "$VOLATILE" = 1 ] && collect_volatile
 [ "$MEMORY" = 1 ] && collect_memory
 
-seal
+seal complete
 FINAL_ARTIFACT="$OUT_ROOT"
 compress_collection
 

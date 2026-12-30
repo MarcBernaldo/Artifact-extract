@@ -7,9 +7,9 @@ custody. **No installation, no third-party binaries.**
 
 The output layout reproduces the source volume (Windows) and filesystem (Linux) at their
 original paths, the layout [Artifact Engine](https://github.com/MarcBernaldo/Artifact-Engine)
-parses. Windows collections are recognised as they are; **Linux collections are not detected
-yet**, and neither the Windows nor most of the Linux live captures have a parser. That is the
-next milestone.
+parses. Linux live captures carry the names it looks for. It needs the two detection profiles in
+[`contrib/artifact-engine`](contrib/artifact-engine) until they ship with it: without them a
+Linux collection is not detected. The Windows live captures have no parser there yet.
 
 > Status: **triage collector**. Locked files (registry hives + transaction logs, Amcache,
 > SRUM, NTUSER/UsrClass, browser history, timeline, WMI repository) and the NTFS metafiles
@@ -46,6 +46,7 @@ sh artifact-extract.sh --all --profile full --output /mnt/collections
 | `-All`         | `--all`       | disk + volatile + memory                      | all               |
 | `-Profile quick\|full`| `--profile`   | collection depth: `quick` (default) or `full` | —                 |
 | `-Output <p>`  | `--output <p>`| destination root (default: `result/` beside the script) | —       |
+| `-Case <id>`, `-Operator <name>` | `--case`, `--operator` | recorded in `metadata.json` | — |
 | `-KeepFolder`  | `--keep-folder`| keep the uncompressed folder next to the archive | —              |
 | `-Vss`         | *(Windows only)* | also collect the key forensic set from every existing shadow copy | `VSS1/`, `VSS2/`… |
 
@@ -89,14 +90,14 @@ Administrators and SYSTEM on Windows (plus the operator when not elevated).
 ├── volatile/  ·  live_response/   live command captures
 ├── memory/                     memory image (when -Memory)
 ├── collection_manifest.ndjson  one JSON object per action (see below)
-├── metadata.json               host, OS, privileges, clock/UTC offset, script hash
+├── metadata.json               host, OS, privileges, clock, script hash, case, outcome
 ├── collection.log              human-readable transcript
 └── manifest.sha256             SHA-256 of collection_manifest.ndjson (seals the chain)
 ```
 
 `C/` reproduces the source volume under its drive letter (`C\Windows\System32\config\SYSTEM`, …);
-`[root]/` mirrors the Linux filesystem root (`[root]/etc/hostname`, …). Artifact Engine detects
-and parses these disk trees directly. `volatile/` / `live_response/` and `memory/` are additive
+`[root]/` mirrors the Linux filesystem root (`[root]/etc/hostname`, …). Files in
+`live_response/` are named after the command that produced them, as UAC does. `volatile/` / `live_response/` and `memory/` are additive
 siblings alongside the disk tree.
 
 ## Manifest schema (`collection_manifest.ndjson`)
@@ -122,6 +123,14 @@ the log. All timestamps are **UTC ISO-8601**; the local offset is recorded once 
 | `duration_ms` | Wall-clock duration                                         |
 | `status`      | `ok` \| `error` \| `skipped` \| `degraded`                  |
 | `message`     | Reason, when status ≠ `ok`; details otherwise                |
+
+The last line, `collection_end`, carries the hash of `metadata.json`, so sealing the manifest
+seals both. `schema_version` in `metadata.json` changes when either file changes in a way a
+reader would notice. `outcome` is `complete`, `failed` or `interrupted`, and `null` if the
+collector was killed before it could close.
+
+`live_response/process/proc/` holds three small files per process. They have no lines of their
+own: `proc.sha256` lists their hashes, and the manifest has the hash of that list.
 
 ## Design principles
 
@@ -156,26 +165,21 @@ newest 1 GB of the systemd journal; each of those is recorded in the manifest.
 
 ## Integrity & EDR allowlisting
 
-The published SHA-256 of each script is recorded in [`SHA256SUMS`](SHA256SUMS) so it can be
-verified before deployment and, where required, added to an endpoint allowlist by hash.
+The SHA-256 of each script is published in [`SHA256SUMS`](SHA256SUMS). Check it before
+deploying, and use it wherever the script has to be allowed by hash:
 
 ```powershell
-# Windows - verify before running
-(Get-FileHash .\artifact-extract.ps1 -Algorithm SHA256).Hash
+.\tools\Get-ScriptHash.ps1      # hashes of both scripts, and whether they match
 ```
 ```sh
-# Linux - verify before running
 sha256sum -c SHA256SUMS
 ```
 
-Some disk steps use techniques (`reg save HKLM\SAM`, hive access) that endpoint protection may
-flag or quarantine. Where the collector is authorized, allowlist the script by its `SHA256SUMS`
-hash (and/or exclude its working directory) so those steps are not blocked. The hash of the
-running script is also embedded in each collection's `metadata.json` (`collector_sha256`) for
-chain-of-custody verification after the fact.
-
-> Regenerate `SHA256SUMS` whenever a script changes — a stale hash will fail verification and
-> will not match an allowlist entry.
+An EDR blocking this collector is normal: exporting SAM and creating shadow copies is what
+credential theft looks like. [**Allowing the collector on an EDR**](docs/EDR_ALLOWLIST.md) is the
+process, from computing the hash to removing the exception, including what a hash does *not*
+cover. The hash of the script that actually ran is kept in each collection's `metadata.json`
+(`collector_sha256`), to be compared with the approved one afterwards.
 
 ## Tests
 

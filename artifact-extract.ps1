@@ -19,11 +19,13 @@ param(
     [string]$Output = '',
     [switch]$Vss,
     [switch]$KeepFolder,
+    [string]$Case = '',
+    [string]$Operator = '',
     [switch]$Help
 )
 
 $ErrorActionPreference = 'Stop'
-$script:CollectorVersion = '0.2.0'
+$script:CollectorVersion = '0.3.0'
 
 if ($Help) {
     @"
@@ -31,6 +33,7 @@ Artifact-extract $script:CollectorVersion - native DFIR collector (Windows)
 
 Usage: .\artifact-extract.ps1 [-Disk] [-Volatile] [-Memory] [-All]
                               [-Profile quick|full] [-Output <path>] [-Vss] [-KeepFolder]
+                              [-Case <id>] [-Operator <name>]
 
   (no flags)   disk only (C\ volume layout)   -Volatile   live captures
   -Disk        disk artifacts, explicit        -Memory     memory image (stub in v1)
@@ -39,6 +42,8 @@ Usage: .\artifact-extract.ps1 [-Disk] [-Volatile] [-Memory] [-All]
                (default: <script dir>\result)
   -Vss         also collect the key forensic set from every EXISTING shadow copy
                (historical versions) into VSS1\, VSS2\... - can be large
+  -Case        case or ticket number          -Operator   who is collecting
+               (both only recorded in metadata.json)
   -Help        this message
 
 Output is packed into <host>_windows_<UTC>.zip (+ .sha256) in the destination root,
@@ -1411,6 +1416,7 @@ try {
 }
 catch { Write-Log "  could not hash the running script: $($_.Exception.Message)" 'WARN' }
 $metadata = [ordered]@{
+    schema_version     = 1
     collector          = 'artifact-extract'
     collector_version  = $script:CollectorVersion
     collector_sha256   = $scriptHash
@@ -1425,6 +1431,12 @@ $metadata = [ordered]@{
     utc_offset         = $utcOffset
     started_utc        = $script:StartUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
     started_local      = (Get-Date).ToString('o')
+    # Filled in when the collection closes. Still null in one that was killed.
+    finished_utc       = $null
+    outcome            = $null
+    steps              = $null
+    case_id            = if ($Case) { $Case } else { $null }
+    operator           = if ($Operator) { $Operator } else { $null }
     profile            = $Profile
     categories         = $selected
     # Record the options actually used, so a collection is self-describing after the fact.
@@ -1437,13 +1449,14 @@ $metadata = [ordered]@{
     native_execution   = $script:CanRunNative
     packaged_host      = $script:IsPackagedHost
 }
-[System.IO.File]::WriteAllText((Join-Path $outRoot 'metadata.json'),
-    ($metadata | ConvertTo-Json -Depth 4), $script:Utf8NoBom)
+$metadataPath = Join-Path $outRoot 'metadata.json'
+[System.IO.File]::WriteAllText($metadataPath, ($metadata | ConvertTo-Json -Depth 4), $script:Utf8NoBom)
 
 # Close the manifest: note a clock change, then seal. Nothing may append to it past the
 # seal, which would no longer describe the file - a run that honestly recorded something
 # late would look indistinguishable from a tampered one.
 function Close-Collection {
+    param([string]$Outcome)
     $elapsed = $script:Clock.Elapsed.TotalSeconds
     # The two clocks disagreeing means the host's moved while we were collecting. That is
     # a chain-of-custody fact, not a cosmetic one: every timestamp written before the jump
@@ -1456,6 +1469,22 @@ function Close-Collection {
             -Category 'meta' -ExitCode $null -Bytes 0 -Sha256 $null -DurationMs 0 -Status 'degraded' `
             -Message ("host clock moved {0:N0}s during collection; timestamps recorded before the jump are on the earlier clock" -f $skew)
         Write-Log ("Host clock moved {0:N0}s during collection - earlier timestamps reflect the previous clock" -f $skew) 'WARN'
+    }
+    # The last line of the manifest carries the hash of metadata.json, so the manifest's
+    # own seal covers it too.
+    try {
+        $metadata.finished_utc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        $metadata.outcome = $Outcome
+        $metadata.steps = [ordered]@{ ok = $script:Counters.ok; degraded = $script:Counters.degraded
+            error = $script:Counters.error; skipped = $script:Counters.skipped }
+        [System.IO.File]::WriteAllText($metadataPath, ($metadata | ConvertTo-Json -Depth 4), $script:Utf8NoBom)
+        Write-Manifest -Action 'collection_end' -Command $Outcome -Target $metadataPath -Category 'meta' `
+            -ExitCode $null -Bytes (Get-Item -LiteralPath $metadataPath).Length -DurationMs 0 -Status 'ok' `
+            -Sha256 (Get-FileHash -LiteralPath $metadataPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLower()
+    }
+    catch {
+        $script:Incomplete = $true
+        Write-Log "  could not close metadata.json: $($_.Exception.Message)" 'WARN'
     }
     # Failing to seal must not cost the collection - it degrades to an unsealed one.
     try {
@@ -1476,14 +1505,17 @@ function Close-Collection {
 # still gets sealed and packed. Ctrl+C skips the catch but not the finally, so an
 # interrupted run is sealed too; it is left unpacked, because the operator wants out.
 $finished = $false
+$outcome = 'interrupted'
 try {
     if ($Disk) { Collect-Disk }
     if ($Volatile) { Collect-Volatile }
     if ($Memory) { Collect-Memory }
     $finished = $true
+    $outcome = 'complete'
 }
 catch {
     $finished = $true
+    $outcome = 'failed'
     $script:Incomplete = $true
     Write-Log "Collection stopped early: $($_.Exception.Message)" 'WARN'
     Write-Manifest -Action 'collection_error' -Command 'n/a' -Target $null -Category 'meta' `
@@ -1497,7 +1529,7 @@ finally {
             -Message 'stopped by the operator; the step in progress may have left a partial file with no entry of its own'
         Write-Log "Interrupted - sealing what was collected in $outRoot" 'WARN'
     }
-    Close-Collection
+    Close-Collection -Outcome $outcome
 }
 
 Compress-Collection

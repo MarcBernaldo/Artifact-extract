@@ -99,6 +99,9 @@ check 'archive seal' sh -c "cd '$OUT' && sha256sum -c ./*.sha256 >/dev/null 2>&1
 # shellcheck disable=SC2012  # the mode of a known file
 check 'the archive is private' eq "$(ls -l "$ARCHIVE" | cut -c1-10)" '-rw-------'
 
+check 'metadata says how the run ended' has "$D/metadata.json" '"outcome": "complete"'
+check '... and is sealed by the last line of the manifest' sh -c "tail -n 1 '$M' | grep -q \"collection_end.*$(sha256sum < "$D/metadata.json" | cut -d' ' -f1)\""
+
 echo 'Environment'
 # shellcheck disable=SC2016  # expanded by the generated script
 build 'copy_artifact /nonexistent; printf "%s" "$LD_LIBRARY_PATH$BASH_ENV" > "$OUT_ROOT/env.txt"' "$T/env-artifact-extract.sh"
@@ -169,6 +172,7 @@ _t0=$(date +%s); kill -TERM "$_p"; wait "$_p"; RC=$?; _t1=$(date +%s)
 for d in "$OUT"/*/; do D="${d%/}"; done
 check 'stops at once' [ $((_t1 - _t0)) -lt 10 ]
 check 'records the interruption' has "$D/collection_manifest.ndjson" 'collection_interrupted'
+check 'metadata says it was interrupted' has "$D/metadata.json" '"outcome": "interrupted"'
 check 'seals what there is' sh -c "cd '$D' && sha256sum -c manifest.sha256 >/dev/null 2>&1"
 check 'exit code 2' eq "$RC" 2
 

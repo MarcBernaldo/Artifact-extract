@@ -6,6 +6,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # The version of Artifact Engine the collections are checked against. Raise it on purpose.
+  ENGINE: cea8f77cd6cc3a385ddeccf1eea760d3dd2f112e
+
 jobs:
   hashes:
     runs-on: ubuntu-latest
@@ -13,6 +17,14 @@ jobs:
       - uses: actions/checkout@v5
       - name: Published hashes match the scripts
         run: sha256sum -c SHA256SUMS
+      - name: Print them for an allowlist
+        if: always()
+        shell: pwsh
+        run: |
+          $PSStyle.OutputRendering = 'PlainText'
+          $text = ./tools/Get-ScriptHash.ps1 | Out-String
+          $text
+          "```````n$text`n```````" >> $env:GITHUB_STEP_SUMMARY
 
   shellcheck:
     runs-on: ubuntu-latest
@@ -45,7 +57,7 @@ jobs:
       - uses: actions/checkout@v5
       - name: Collect as root
         run: |
-          rc=0; sudo sh artifact-extract.sh --all --output /tmp/out || rc=$?
+          rc=0; sudo sh artifact-extract.sh --all --profile full --case CI --operator ci --output /tmp/out || rc=$?
           [ "$rc" = 0 ] || [ "$rc" = 2 ]
           sudo chown -R "$USER" /tmp/out
       - name: Check seals, manifest and contents
@@ -60,8 +72,15 @@ jobs:
           for l in failed: print("::error::" + l["action"] + ": " + l["command"] + ": " + str(l.get("message")))
           assert not failed, f"{len(failed)} step(s) failed"
           PY
-          test -s "[root]/etc/shadow" && test -s live_response/process/ps.txt
+          test -s "[root]/etc/shadow" && test -s live_response/process/ps_-axo_pid_user_lstart_args.txt
           find "[root]/var/log/journal" "[root]/run/log/journal" -type f 2>/dev/null | grep -q .
+      - uses: actions/checkout@v5
+        with: { repository: MarcBernaldo/Artifact-Engine, ref: "${{ env.ENGINE }}", path: engine }
+      - name: Artifact Engine reads it
+        run: |
+          python3 -m venv /tmp/venv && /tmp/venv/bin/pip -q install ./engine
+          mkdir /tmp/one && mv /tmp/out/*_linux_*/ /tmp/one/
+          /tmp/venv/bin/python tests/contract.py engine /tmp/one
 
   windows:
     runs-on: windows-latest
@@ -106,3 +125,12 @@ jobs:
           $code = $LASTEXITCODE
           & ${{ matrix.engine }} -NoProfile -ExecutionPolicy Bypass -File tests\Test-RealRun.ps1 -Output $out -ExitCode $code -ShadowsBefore $before
           exit $LASTEXITCODE
+      - uses: actions/checkout@v5
+        if: matrix.engine == 'pwsh'
+        with: { repository: MarcBernaldo/Artifact-Engine, ref: "${{ env.ENGINE }}", path: engine }
+      - name: Artifact Engine detects it
+        if: matrix.engine == 'pwsh'
+        shell: pwsh
+        run: |
+          python -m pip -q install ./engine
+          python tests\contract.py engine (Join-Path $env:RUNNER_TEMP 'ae-out\extracted')

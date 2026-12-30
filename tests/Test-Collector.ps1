@@ -169,6 +169,15 @@ try {
     Compress-Collection
     Assert-True (([System.IO.File]::ReadAllText("$outRoot.zip") -eq 'not ours') -and (Test-Path $outRoot)) 'an archive already there is left alone'
 
+    Write-Host "`nClosing data" -ForegroundColor Cyan
+    $run = Invoke-Collector 'closing' '-KeepFolder', '-Case', 'C-1', '-Operator', 'A "B"'
+    $folder = $run.Folder[0].FullName
+    $meta = [System.IO.File]::ReadAllText("$folder\metadata.json") | ConvertFrom-Json
+    $last = @([System.IO.File]::ReadAllLines("$folder\collection_manifest.ndjson"))[-1] | ConvertFrom-Json
+    Assert-True ($meta.outcome -eq 'complete' -and $meta.finished_utc -and $meta.schema_version -eq 1) 'metadata says how the run ended'
+    Assert-True ($meta.case_id -eq 'C-1' -and $meta.operator -like 'A*B*') 'case and operator recorded' "$($meta.operator)"
+    Assert-True ($last.action -eq 'collection_end' -and $last.sha256 -eq (Get-FileHash "$folder\metadata.json").Hash.ToLower()) 'the manifest seals metadata.json'
+
     Write-Host "`nLocked files" -ForegroundColor Cyan
     $names = 'Test-SourceFile', 'Test-Locked', 'Add-DiskFile', 'Add-ShadowFile', 'Add-LockedFiles', 'Copy-LockedEsentutl'
     & {

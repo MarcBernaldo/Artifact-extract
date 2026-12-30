@@ -1,0 +1,14 @@
+id: artifact_extract_linux
+description: "A Linux acquisition collected with Artifact-extract, recognised by its manifest; the host name comes from the archive name."
+os: linux
+collector: artifact_extract
+detect:
+  all_of:
+    - exists: "collection_manifest.ndjson"
+  any_of:
+    - exists: "[root]"
+    - exists: "live_response"
+machine_name:
+  strategy: acquisition
+  regex: "^(.*?)_linux_\\d{8}T\\d{6}Z"
+  fallback: dir_name
