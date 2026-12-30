@@ -15,7 +15,119 @@
 
 - id: lin_pam_modules
   question: Are there authentication modules where only the distribution should put them?
-  paths: [/lib/security/]
+  paths: [/lib/security/, /lib64/security/, /lib/x86_64-linux-gnu/security/, /lib/aarch64-linux-gnu/security/, /lib/i386-linux-gnu/security/, /lib/arm-linux-gnueabihf/security/]
   depth: 1
   attack: [T1556.003]
+  parser: null
+
+- id: lin_systemd_dropins
+  question: Which services were changed without touching their file, and what starts them? Drop-ins, sockets, watched paths and links that enable them.
+  paths: [/etc/systemd/system/, /etc/systemd/user/]
+  depth: 2
+  filter: ['*.conf', '*.socket', '*.path', '*.mount', '*.automount', '*.target']
+  attack: [T1543.002]
+  parser: [art_persistence]
+
+- id: lin_systemd_vendor
+  question: The same, where packages put theirs.
+  paths: [/lib/systemd/system/, /usr/lib/systemd/system/]
+  depth: 2
+  filter: ['*.conf', '*.socket', '*.path']
+  attack: [T1543.002]
+  parser: [art_persistence]
+
+- id: lin_systemd_local
+  question: Are there units where few people look? Installed by hand, or created on the fly with systemd-run and gone after a restart.
+  paths: [/usr/local/lib/systemd/system/, /run/systemd/system/, /run/systemd/transient/]
+  depth: 2
+  attack: [T1543.002]
+  parser: null
+
+- id: lin_systemd_user
+  question: Which services has each user started for themselves, without being root?
+  paths: ['%user%/.config/systemd/user/', '%user%/.local/share/systemd/user/']
+  depth: 2
+  attack: [T1543.002, T1053.006]
+  parser: [art_persistence, art_tasks_linux]
+
+- id: lin_systemd_generators
+  question: Does a program write units at every boot?
+  paths: [/etc/systemd/system-generators/, /usr/local/lib/systemd/system-generators/, /etc/systemd/user-generators/]
+  depth: 1
+  attack: [T1543.002]
+  parser: [art_persistence]
+
+- id: lin_systemd_config
+  question: Does the journal survive a restart, and how is systemd set up?
+  paths: [/etc/systemd/]
+  depth: 2
+  filter: ['*.conf']
+  attack: [T1562.001]
+  parser: null
+
+- id: lin_at_anacron
+  question: Which jobs were left for later with at, or run by anacron?
+  paths: [/var/spool/at/, /etc/anacrontab, /var/spool/anacron/, /etc/at.allow, /etc/at.deny]
+  depth: 2
+  attack: [T1053.002, T1053.003]
+  parser: [art_tasks_linux]
+
+- id: lin_udev
+  question: What runs when a device is connected?
+  paths: [/etc/udev/rules.d/, /run/udev/rules.d/, /usr/local/lib/udev/rules.d/]
+  depth: 1
+  attack: [T1546.017]
+  parser: [art_persistence]
+
+- id: lin_modules_load
+  question: Which kernel modules are loaded at boot, with which options, and what runs in their place?
+  paths: [/etc/modules, /etc/modules-load.d/, /etc/modprobe.d/, /etc/modprobe.conf]
+  depth: 1
+  attack: [T1547.006]
+  parser: [art_persistence]
+
+- id: lin_kernel_settings
+  question: Were protections of the kernel turned off, and what is added to its boot?
+  paths: [/etc/sysctl.conf, /etc/sysctl.d/, /etc/default/grub, /etc/default/grub.d/, /etc/initramfs-tools/hooks/, /etc/initramfs-tools/scripts/, /etc/dracut.conf.d/, /etc/binfmt.d/]
+  depth: 2
+  attack: [T1562.001, T1542]
+  parser: null
+
+- id: lin_autostart
+  question: What opens with the desktop?
+  paths: [/etc/xdg/autostart/, '%user%/.config/autostart/', '%user%/.xprofile', '%user%/.xinitrc', '%user%/.xsession']
+  depth: 1
+  attack: [T1547.013]
+  parser: [art_persistence]
+
+- id: lin_package_hooks
+  question: Does something run on every update, and where do packages come from?
+  paths: [/etc/apt/apt.conf, /etc/apt/apt.conf.d/, /etc/apt/sources.list, /etc/apt/sources.list.d/, /etc/dpkg/dpkg.cfg.d/, /etc/yum.conf, /etc/yum.repos.d/, /etc/yum/pluginconf.d/, /etc/dnf/dnf.conf, /etc/dnf/plugins/]
+  depth: 1
+  attack: [T1546.016]
+  parser: [art_persistence]
+
+- id: lin_network_hooks
+  question: What runs when the network comes up?
+  paths:
+    - /etc/NetworkManager/dispatcher.d/
+    - /etc/networkd-dispatcher/
+    - /etc/network/interfaces
+    - /etc/network/interfaces.d/
+    - /etc/network/if-pre-up.d/
+    - /etc/network/if-up.d/
+    - /etc/network/if-down.d/
+    - /etc/network/if-post-down.d/
+    - /etc/dhcp/dhclient-enter-hooks.d/
+    - /etc/dhcp/dhclient-exit-hooks.d/
+  depth: 2
+  attack: [T1546]
+  parser: [art_persistence]
+
+- id: lin_polkit
+  question: Who may do privileged things without sudo?
+  paths: [/etc/polkit-1/rules.d/, /etc/polkit-1/localauthority/]
+  admin: true
+  depth: 3
+  attack: [T1548]
   parser: null

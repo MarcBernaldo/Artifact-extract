@@ -125,7 +125,7 @@ has not finished. macOS machines may be queued for several minutes. Without a to
 ## 5. Real runs on real machines
 
 CI machines are clean, new and alike. These are the cases it cannot cover, and **there is no
-report yet of any of them for version 0.6**. Each needs a virtual machine with a snapshot to return to. In all of them: take
+report yet of any of them since version 0.6**. Each needs a virtual machine with a snapshot to return to. In all of them: take
 the snapshot, copy the script in, run it, check the result, copy out only the report, go back.
 
 ### 5.1 Windows 10 and Windows 11, desktop edition

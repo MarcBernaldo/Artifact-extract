@@ -7,7 +7,7 @@
 # POSIX sh (no bashisms) so it runs on busybox/dash appliances too.
 # Run as root for full coverage; degrades gracefully otherwise.
 
-COLLECTOR_VERSION='0.6.0'
+COLLECTOR_VERSION='0.7.0'
 
 # --- Hostile environment ------------------------------------------------------------
 # The collection holds /etc/shadow: nothing written here may be readable by anyone else.
@@ -35,6 +35,7 @@ case "$(uname -s 2>/dev/null)" in
 esac
 HOME_DIRS='/root /home/*'
 [ "$OS" = macos ] && HOME_DIRS='/var/root /Users/*'
+PASSWD_FILE=/etc/passwd
 # Without this, tar on macOS adds a file of its own for each one with extended attributes.
 COPYFILE_DISABLE=1; export COPYFILE_DISABLE
 
@@ -603,8 +604,26 @@ unix|tree|0|quick|1|||/etc/sudoers.d
 # nix_ssh_config: How does the SSH server let people in?
 unix|file|0|quick||||/etc/ssh/sshd_config
 unix|file|0|quick||||/etc/ssh/ssh_config
+unix|tree|0|quick|1|||/etc/ssh/sshd_config.d
+unix|tree|0|quick|1|||/etc/ssh/ssh_config.d
+# nix_accounts_backup: Which accounts were there before the last change? An account added or removed shows up as a difference.
+unix|file|0|quick||||/etc/passwd-
+unix|file|0|quick||||/etc/group-
+# nix_network_access: Who may connect, and where are names looked up?
+unix|file|0|quick||||/etc/hosts.allow
+unix|file|0|quick||||/etc/hosts.deny
+unix|file|0|quick||||/etc/nsswitch.conf
 # nix_logs: Who logged on, what ran and what failed? Everything under /var/log, rotated files included.
 unix|tree|0|quick|8||/var/log/journal/*|/var/log
+# nix_log_config: What is logged, where is it sent, and has it been turned off?
+unix|file|0|quick||||/etc/syslog.conf
+unix|tree|0|quick|1|||/etc/syslog.d
+unix|file|0|quick||||/etc/rsyslog.conf
+unix|tree|0|quick|1|||/etc/rsyslog.d
+unix|file|0|quick||||/etc/syslog-ng/syslog-ng.conf
+unix|tree|0|quick|1|||/etc/syslog-ng/conf.d
+unix|file|0|quick||||/etc/logrotate.conf
+unix|tree|0|quick|1|||/etc/logrotate.d
 # nix_cron: Which jobs are scheduled, and what do they run?
 unix|file|0|quick||||/etc/crontab
 unix|tree|0|quick|2|||/etc/cron.d
@@ -627,6 +646,17 @@ unix|file|0|quick||||/etc/bash.bashrc
 unix|tree|0|quick|1|||/etc/profile.d
 unix|tree|0|quick|1|||/etc/update-motd.d
 unix|tree|0|quick|1|||/etc/pam.d
+# nix_environment: Which variables and commands reach every session, whatever the shell?
+unix|file|0|quick||||/etc/environment
+unix|file|0|quick||||/etc/bashrc
+unix|file|0|quick||||/etc/zshrc
+unix|file|0|quick||||/etc/zprofile
+unix|file|0|quick||||/etc/zshenv
+unix|tree|0|quick|1|||/etc/zsh
+# nix_inetd: Does a connection to a port start a program?
+unix|file|0|quick||||/etc/inetd.conf
+unix|file|0|quick||||/etc/xinetd.conf
+unix|tree|0|quick|1|||/etc/xinetd.d
 # nix_authorized_keys: Which keys can log in as each user?
 unix|file|0|quick||||%user%/.ssh/authorized_keys
 unix|file|0|quick||||%user%/.ssh/authorized_keys2
@@ -641,16 +671,35 @@ unix|file|0|quick||||%user%/.profile
 unix|file|0|quick||||%user%/.bash_logout
 unix|file|0|quick||||%user%/.zshrc
 unix|file|0|quick||||%user%/.zprofile
+unix|file|0|quick||||%user%/.bash_login
+unix|file|0|quick||||%user%/.bash_aliases
+unix|file|0|quick||||%user%/.kshrc
+unix|file|0|quick||||%user%/.zshenv
+unix|file|0|quick||||%user%/.zlogin
+unix|file|0|quick||||%user%/.zlogout
+unix|file|0|quick||||%user%/.config/fish/config.fish
+unix|tree|0|quick|1|||%user%/.config/fish/conf.d
 # nix_shell_history: What did each user type?
 unix|file|0|quick||||%user%/.bash_history
 unix|file|0|quick||||%user%/.zsh_history
 unix|file|0|quick||||%user%/.sh_history
+unix|file|0|quick||||%user%/.ash_history
+unix|file|0|quick||||%user%/.local/share/fish/fish_history
 # nix_app_history: What did each user do inside editors, interpreters and database clients?
 unix|file|0|quick||||%user%/.python_history
 unix|file|0|quick||||%user%/.mysql_history
 unix|file|0|quick||||%user%/.psql_history
 unix|file|0|quick||||%user%/.viminfo
 unix|file|0|quick||||%user%/.lesshst
+unix|file|0|quick||||%user%/.sqlite_history
+unix|file|0|quick||||%user%/.rediscli_history
+unix|file|0|quick||||%user%/.node_repl_history
+unix|file|0|quick||||%user%/.dbshell
+unix|file|0|quick||||%user%/.wget-hsts
+# nix_ssh_rc: What runs when somebody logs in over SSH, before their shell?
+unix|file|0|quick||||/etc/ssh/sshrc
+unix|file|0|quick||||%user%/.ssh/rc
+unix|file|0|quick||||%user%/.ssh/environment
 # lin_identity: Which host is this, and in what time zone?
 linux|file|0|quick||||/etc/hostname
 linux|file|0|quick||||/etc/machine-id
@@ -659,6 +708,13 @@ linux|file|0|quick||||/etc/os-release
 # lin_passwords: Which accounts have a password, and when was it changed?
 linux|file|1|quick||||/etc/shadow
 linux|file|1|quick||||/etc/gshadow
+# lin_password_backups: Which accounts had a password before the last change?
+linux|file|1|quick||||/etc/shadow-
+linux|file|1|quick||||/etc/gshadow-
+# lin_sessions: Who is logged in now?
+linux|file|0|quick||||/run/utmp
+# lin_audit_config: What does auditd watch, and has it been weakened?
+linux|tree|1|quick|2|||/etc/audit
 # lin_systemd_units: Which services and timers start on their own?
 linux|tree|0|quick|2|*.service *.timer||/etc/systemd/system
 linux|tree|0|quick|2|*.service *.timer||/lib/systemd/system
@@ -669,6 +725,85 @@ linux|file|0|quick||||/etc/ld.so.preload
 linux|tree|0|quick|1|||/etc/ld.so.conf.d
 # lin_pam_modules: Are there authentication modules where only the distribution should put them?
 linux|tree|0|quick|1|||/lib/security
+linux|tree|0|quick|1|||/lib64/security
+linux|tree|0|quick|1|||/lib/x86_64-linux-gnu/security
+linux|tree|0|quick|1|||/lib/aarch64-linux-gnu/security
+linux|tree|0|quick|1|||/lib/i386-linux-gnu/security
+linux|tree|0|quick|1|||/lib/arm-linux-gnueabihf/security
+# lin_systemd_dropins: Which services were changed without touching their file, and what starts them? Drop-ins, sockets, watched paths and links that enable them.
+linux|tree|0|quick|2|*.conf *.socket *.path *.mount *.automount *.target||/etc/systemd/system
+linux|tree|0|quick|2|*.conf *.socket *.path *.mount *.automount *.target||/etc/systemd/user
+# lin_systemd_vendor: The same, where packages put theirs.
+linux|tree|0|quick|2|*.conf *.socket *.path||/lib/systemd/system
+linux|tree|0|quick|2|*.conf *.socket *.path||/usr/lib/systemd/system
+# lin_systemd_local: Are there units where few people look? Installed by hand, or created on the fly with systemd-run and gone after a restart.
+linux|tree|0|quick|2|||/usr/local/lib/systemd/system
+linux|tree|0|quick|2|||/run/systemd/system
+linux|tree|0|quick|2|||/run/systemd/transient
+# lin_systemd_user: Which services has each user started for themselves, without being root?
+linux|tree|0|quick|2|||%user%/.config/systemd/user
+linux|tree|0|quick|2|||%user%/.local/share/systemd/user
+# lin_systemd_generators: Does a program write units at every boot?
+linux|tree|0|quick|1|||/etc/systemd/system-generators
+linux|tree|0|quick|1|||/usr/local/lib/systemd/system-generators
+linux|tree|0|quick|1|||/etc/systemd/user-generators
+# lin_systemd_config: Does the journal survive a restart, and how is systemd set up?
+linux|tree|0|quick|2|*.conf||/etc/systemd
+# lin_at_anacron: Which jobs were left for later with at, or run by anacron?
+linux|tree|0|quick|2|||/var/spool/at
+linux|file|0|quick||||/etc/anacrontab
+linux|tree|0|quick|2|||/var/spool/anacron
+linux|file|0|quick||||/etc/at.allow
+linux|file|0|quick||||/etc/at.deny
+# lin_udev: What runs when a device is connected?
+linux|tree|0|quick|1|||/etc/udev/rules.d
+linux|tree|0|quick|1|||/run/udev/rules.d
+linux|tree|0|quick|1|||/usr/local/lib/udev/rules.d
+# lin_modules_load: Which kernel modules are loaded at boot, with which options, and what runs in their place?
+linux|file|0|quick||||/etc/modules
+linux|tree|0|quick|1|||/etc/modules-load.d
+linux|tree|0|quick|1|||/etc/modprobe.d
+linux|file|0|quick||||/etc/modprobe.conf
+# lin_kernel_settings: Were protections of the kernel turned off, and what is added to its boot?
+linux|file|0|quick||||/etc/sysctl.conf
+linux|tree|0|quick|2|||/etc/sysctl.d
+linux|file|0|quick||||/etc/default/grub
+linux|tree|0|quick|2|||/etc/default/grub.d
+linux|tree|0|quick|2|||/etc/initramfs-tools/hooks
+linux|tree|0|quick|2|||/etc/initramfs-tools/scripts
+linux|tree|0|quick|2|||/etc/dracut.conf.d
+linux|tree|0|quick|2|||/etc/binfmt.d
+# lin_autostart: What opens with the desktop?
+linux|tree|0|quick|1|||/etc/xdg/autostart
+linux|tree|0|quick|1|||%user%/.config/autostart
+linux|file|0|quick||||%user%/.xprofile
+linux|file|0|quick||||%user%/.xinitrc
+linux|file|0|quick||||%user%/.xsession
+# lin_package_hooks: Does something run on every update, and where do packages come from?
+linux|file|0|quick||||/etc/apt/apt.conf
+linux|tree|0|quick|1|||/etc/apt/apt.conf.d
+linux|file|0|quick||||/etc/apt/sources.list
+linux|tree|0|quick|1|||/etc/apt/sources.list.d
+linux|tree|0|quick|1|||/etc/dpkg/dpkg.cfg.d
+linux|file|0|quick||||/etc/yum.conf
+linux|tree|0|quick|1|||/etc/yum.repos.d
+linux|tree|0|quick|1|||/etc/yum/pluginconf.d
+linux|file|0|quick||||/etc/dnf/dnf.conf
+linux|tree|0|quick|1|||/etc/dnf/plugins
+# lin_network_hooks: What runs when the network comes up?
+linux|tree|0|quick|2|||/etc/NetworkManager/dispatcher.d
+linux|tree|0|quick|2|||/etc/networkd-dispatcher
+linux|file|0|quick||||/etc/network/interfaces
+linux|tree|0|quick|2|||/etc/network/interfaces.d
+linux|tree|0|quick|2|||/etc/network/if-pre-up.d
+linux|tree|0|quick|2|||/etc/network/if-up.d
+linux|tree|0|quick|2|||/etc/network/if-down.d
+linux|tree|0|quick|2|||/etc/network/if-post-down.d
+linux|tree|0|quick|2|||/etc/dhcp/dhclient-enter-hooks.d
+linux|tree|0|quick|2|||/etc/dhcp/dhclient-exit-hooks.d
+# lin_polkit: Who may do privileged things without sudo?
+linux|tree|1|quick|3|||/etc/polkit-1/rules.d
+linux|tree|1|quick|3|||/etc/polkit-1/localauthority
 # mac_launchd: What does launchd start, for the system and for each user?
 macos|tree|0|quick|1|*.plist||/Library/LaunchDaemons
 macos|tree|0|quick|1|*.plist||/Library/LaunchAgents
@@ -823,9 +958,34 @@ collect_entry() {
     copy_tree "$_dir_path" "$_depth" "$@"
 }
 
+# passwd_homes : the homes that /etc/passwd names, one per line. Web servers, databases and
+# service accounts have theirs outside /home, and a break-in through them leaves its keys there.
+passwd_homes() { awk -F: '!/^#/ && $6 ~ /^\// {print $6}' "$PASSWD_FILE" 2>/dev/null; }
+
 collect_disk() {
     log "Collecting disk artifacts ([root]/ filesystem layout) [profile=$PROFILE]"
     check_disk_access
+
+    # Every home once, although it may have two names: /home is often a link.
+    # shellcheck disable=SC2086  # patterns
+    set -- $HOME_DIRS
+    _nl='
+'
+    _seen="$_nl"
+    for home do _real=$(reachable "$home" && cd -P "$home" 2>/dev/null && pwd -P); _seen="$_seen$home$_nl$_real$_nl"; done
+    while IFS= read -r home; do
+        home=${home%/}
+        # "/" is not somebody's folder.
+        [ -n "$home" ] && reachable "$home" && [ -d "$home" ] || continue
+        _real=$(cd -P "$home" 2>/dev/null && pwd -P)
+        # Whoever can write /etc/passwd chose this text, and it becomes a path of the output.
+        case "$home/" in */../*|*/./*|*//*) home=$_real ;; esac
+        case "$_seen" in *"$_nl$home$_nl"*|*"$_nl${_real:-$home}$_nl"*) continue ;; esac
+        _seen="$_seen$home$_nl$_real$_nl"
+        [ -n "$home" ] && [ "$_real" != / ] && set -- "$@" "$home"
+    done <<EOF_HOMES
+$(passwd_homes)
+EOF_HOMES
 
     # Read through descriptor 3: the commands run in here must not eat the list.
     while IFS='|' read -r _sys _kind _admin _profs _depth _filter _excl _path <&3; do
@@ -834,7 +994,7 @@ collect_disk() {
         case ",$_profs," in *,quick,*|*",$PROFILE,"*) ;; *) continue ;; esac
         case "$_path" in
             %user%*)
-                for home in $HOME_DIRS; do
+                for home do
                     reachable "$home" && [ -d "$home" ] || continue
                     collect_entry "$home" "${_path#%user%}"
                 done ;;

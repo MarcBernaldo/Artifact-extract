@@ -225,7 +225,7 @@ echo 'Catalog'
 HOMES="$T/homes"; mkdir -p "$HOMES/one/.ssh" "$HOMES/t[w]o"; : > "$HOMES/one/.ssh/id.pub"; : > "$HOMES/t[w]o/.bashrc"
 # shellcheck disable=SC2016  # expanded by the generated script
 {
-    sed -n '/^catalog() {/,/^}/p; /^collect_entry() {/,/^}/p; /^collect_disk() {/,/^}/p' "$COLLECTOR"
+    sed -n '/^catalog() {/,/^}/p; /^passwd_homes() /p; /^collect_entry() {/,/^}/p; /^collect_disk() {/,/^}/p' "$COLLECTOR"
     cat <<'REQUESTS'
 log() { :; }
 manifest() { :; }
@@ -235,7 +235,7 @@ copy_journal() { echo journal; }
 check_disk_access() { :; }
 copy_artifact() { echo "file $1"; cat >/dev/null; }     # as greedy as a command can be
 copy_tree() { d=$1; n=$2; shift 2; echo "tree $d $n $*"; }
-OUT_ROOT=/nonexistent; PROFILE=quick; HOME_DIRS="$HOMES/*"; OS=$1
+OUT_ROOT=/nonexistent; PROFILE=quick; HOME_DIRS="$HOMES/*"; PASSWD_FILE=${2:-/nonexistent}; OS=$1
 for IS_ROOT in 1 0; do collect_disk </dev/null | sed "s/^/root=$IS_ROOT | /; s/ *\$//"; done
 REQUESTS
 } > "$T/requests.sh"
@@ -255,6 +255,24 @@ done
 check 'paths with spaces stay whole' has "$T/asked-macos" 'root=1 | file HOME/Library/Application Support/Knowledge/knowledgeC.db$'
 check 'and what macOS keeps is on its list only' eq "$(grep -c LaunchDaemons "$T/asked" "$T/asked-freebsd" "$T/asked-macos" | sed 's/.*://' | tr '\n' ' ')" '0 0 2 '
 check 'a home with pattern characters in its name is taken literally' has "$T/asked" 'file .*/t\[w\]o/.bashrc'
+# Accounts of services live outside /home. The rest are the ways this list can go wrong.
+SRV="$T/srv"; mkdir -p "$SRV/web site" "$SRV/plain"; ln -s "$HOMES/one" "$SRV/again"; ln -s / "$SRV/slash"
+cat > "$T/passwd" <<PASSWD
+www:x:33:33:www:$SRV/web site:/usr/sbin/nologin
+www2:x:34:33:the same:$SRV/web site/:/usr/sbin/nologin
+one:x:1000:1000::$SRV/again:/bin/sh
+up:x:1001:1001::$SRV/plain/../../srv/plain:/bin/sh
+gone:x:1002:1002::$SRV/missing:/bin/sh
+root2:x:0:0::/:/bin/sh
+root3:x:0:0::$SRV/slash:/bin/sh
+rel:x:1003:1003::plain:/bin/sh
+# comment:x:1:1::$SRV:/bin/sh
+short:x
+PASSWD
+# shellcheck disable=SC2086
+$SH_UNDER_TEST "$T/requests.sh" linux "$T/passwd" | sed -n 's/^root=1 | file \(.*\)\/\.bash_history$/\1/p' | sed "s#^$T/##; s#^.*/srv/#srv/#" > "$T/homes-asked"
+check 'the homes in /etc/passwd are added, each once' eq "$(tr '\n' ';' < "$T/homes-asked")" 'homes/one;homes/t[w]o;srv/web site;srv/plain;'
+check '... and none of their paths can leave the output folder' hasnt "$T/homes-asked" '\.\.'
 
 echo 'Archive verification'
 # shellcheck disable=SC2016  # expanded by the generated script

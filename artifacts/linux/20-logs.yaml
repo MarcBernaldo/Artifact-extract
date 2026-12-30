@@ -4,3 +4,11 @@
   paths: [/var/log/journal/, /run/log/journal/]
   attack: [T1078, T1070.002]
   parser: [art_log_auth, art_log_syslog]
+
+- id: lin_audit_config
+  question: What does auditd watch, and has it been weakened?
+  paths: [/etc/audit/]
+  admin: true
+  depth: 2
+  attack: [T1562.012]
+  parser: [art_auditd_config]

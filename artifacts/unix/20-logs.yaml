@@ -12,3 +12,10 @@
   paths: [/]
   attack: [T1070.006]
   parser: [art_bodyfile]
+
+- id: nix_log_config
+  question: What is logged, where is it sent, and has it been turned off?
+  paths: [/etc/syslog.conf, /etc/syslog.d/, /etc/rsyslog.conf, /etc/rsyslog.d/, /etc/syslog-ng/syslog-ng.conf, /etc/syslog-ng/conf.d/, /etc/logrotate.conf, /etc/logrotate.d/]
+  depth: 1
+  attack: [T1562.001, T1070.002]
+  parser: null

@@ -19,6 +19,19 @@
 
 - id: nix_ssh_config
   question: How does the SSH server let people in?
-  paths: [/etc/ssh/sshd_config, /etc/ssh/ssh_config]
+  paths: [/etc/ssh/sshd_config, /etc/ssh/ssh_config, /etc/ssh/sshd_config.d/, /etc/ssh/ssh_config.d/]
+  depth: 1
   attack: [T1098.004]
   parser: [art_persistence]
+
+- id: nix_accounts_backup
+  question: Which accounts were there before the last change? An account added or removed shows up as a difference.
+  paths: [/etc/passwd-, /etc/group-]
+  attack: [T1136.001]
+  parser: null
+
+- id: nix_network_access
+  question: Who may connect, and where are names looked up?
+  paths: [/etc/hosts.allow, /etc/hosts.deny, /etc/nsswitch.conf]
+  attack: [T1565.001]
+  parser: [art_network_config]

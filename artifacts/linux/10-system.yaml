@@ -10,3 +10,16 @@
   paths: [/etc/shadow, /etc/gshadow]
   attack: [T1003.008]
   parser: null
+
+- id: lin_password_backups
+  question: Which accounts had a password before the last change?
+  admin: true
+  paths: [/etc/shadow-, /etc/gshadow-]
+  attack: [T1136.001]
+  parser: null
+
+- id: lin_sessions
+  question: Who is logged in now?
+  paths: [/run/utmp]
+  attack: [T1078]
+  parser: null

@@ -51,38 +51,61 @@ nobody reads it yet.
 
 ## Every Unix
 
-15 artifacts, 1 without a parser.
+21 artifacts, 4 without a parser.
 
 | Artifact | Question | Paths | Profile | Admin | ATT&CK | Parser |
 |---|---|---|---|---|---|---|
 | `nix_accounts` | Which accounts and groups are there? | `/etc/passwd`<br>`/etc/group` | quick |  | T1136.001 | art_users |
 | `nix_name_resolution` | Has name resolution been altered? | `/etc/hosts`<br>`/etc/resolv.conf` | quick |  | T1565.001 | art_network_config |
 | `nix_sudoers` | Who can become root? | `/etc/sudoers`<br>`/etc/sudoers.d/` | quick |  | T1548.003 | art_persistence |
-| `nix_ssh_config` | How does the SSH server let people in? | `/etc/ssh/sshd_config`<br>`/etc/ssh/ssh_config` | quick |  | T1098.004 | art_persistence |
+| `nix_ssh_config` | How does the SSH server let people in? | `/etc/ssh/sshd_config`<br>`/etc/ssh/ssh_config`<br>`/etc/ssh/sshd_config.d/`<br>`/etc/ssh/ssh_config.d/` | quick |  | T1098.004 | art_persistence |
+| `nix_accounts_backup` | Which accounts were there before the last change? An account added or removed shows up as a difference. | `/etc/passwd-`<br>`/etc/group-` | quick |  | T1136.001 |  |
+| `nix_network_access` | Who may connect, and where are names looked up? | `/etc/hosts.allow`<br>`/etc/hosts.deny`<br>`/etc/nsswitch.conf` | quick |  | T1565.001 | art_network_config |
 | `nix_logs` | Who logged on, what ran and what failed? Everything under /var/log, rotated files included. | `/var/log/`<br>except `/var/log/journal/*` | quick |  | T1078, T1070.002 | art_log_auth, art_log_syslog, art_log_cron, art_log_auditd, art_log_pkg, art_log_other, art_logins, art_web_access, art_web_errors |
 | `nix_bodyfile` | Which files exist, with which times, owner and permissions? | `/` | quick |  | T1070.006 | art_bodyfile |
+| `nix_log_config` | What is logged, where is it sent, and has it been turned off? | `/etc/syslog.conf`<br>`/etc/syslog.d/`<br>`/etc/rsyslog.conf`<br>`/etc/rsyslog.d/`<br>`/etc/syslog-ng/syslog-ng.conf`<br>`/etc/syslog-ng/conf.d/`<br>`/etc/logrotate.conf`<br>`/etc/logrotate.d/` | quick |  | T1562.001, T1070.002 |  |
 | `nix_cron` | Which jobs are scheduled, and what do they run? | `/etc/crontab`<br>`/etc/cron.d/`<br>`/etc/cron.hourly/`<br>`/etc/cron.daily/`<br>`/etc/cron.weekly/`<br>`/etc/cron.monthly/`<br>`/var/spool/cron/`<br>`/var/spool/cron/crontabs/` | quick |  | T1053.003 | art_tasks_linux |
 | `nix_cron_access` | Who may schedule jobs? | `/etc/cron.allow`<br>`/etc/cron.deny` | quick |  | T1053.003 |  |
 | `nix_boot_scripts` | What runs at boot, outside systemd? | `/etc/rc.local`<br>`/etc/init.d/`<br>`/etc/rc.d/` | quick |  | T1037.004 | art_persistence |
 | `nix_login_hooks` | What runs when somebody logs in, and has authentication been altered? | `/etc/profile`<br>`/etc/bash.bashrc`<br>`/etc/profile.d/`<br>`/etc/update-motd.d/`<br>`/etc/pam.d/` | quick |  | T1546.004, T1556.003 | art_persistence |
+| `nix_environment` | Which variables and commands reach every session, whatever the shell? | `/etc/environment`<br>`/etc/bashrc`<br>`/etc/zshrc`<br>`/etc/zprofile`<br>`/etc/zshenv`<br>`/etc/zsh/` | quick |  | T1546.004, T1574.006 | art_persistence |
+| `nix_inetd` | Does a connection to a port start a program? | `/etc/inetd.conf`<br>`/etc/xinetd.conf`<br>`/etc/xinetd.d/` | quick |  | T1543 |  |
 | `nix_authorized_keys` | Which keys can log in as each user? | `%user%/.ssh/authorized_keys`<br>`%user%/.ssh/authorized_keys2` | quick |  | T1098.004 | art_authorized_keys |
 | `nix_ssh_client` | Where has each user connected to over SSH, and with which keys? | `%user%/.ssh/known_hosts`<br>`%user%/.ssh/config`<br>`%user%/.ssh/*.pub` | quick |  | T1021.004 | art_known_hosts |
-| `nix_shell_startup` | What runs when each user opens a shell? | `%user%/.bashrc`<br>`%user%/.bash_profile`<br>`%user%/.profile`<br>`%user%/.bash_logout`<br>`%user%/.zshrc`<br>`%user%/.zprofile` | quick |  | T1546.004 | art_persistence |
-| `nix_shell_history` | What did each user type? | `%user%/.bash_history`<br>`%user%/.zsh_history`<br>`%user%/.sh_history` | quick |  | T1059.004, T1070.003 | art_shell_history |
-| `nix_app_history` | What did each user do inside editors, interpreters and database clients? | `%user%/.python_history`<br>`%user%/.mysql_history`<br>`%user%/.psql_history`<br>`%user%/.viminfo`<br>`%user%/.lesshst` | quick |  | T1059 | art_app_history |
+| `nix_shell_startup` | What runs when each user opens a shell? | `%user%/.bashrc`<br>`%user%/.bash_profile`<br>`%user%/.profile`<br>`%user%/.bash_logout`<br>`%user%/.zshrc`<br>`%user%/.zprofile`<br>`%user%/.bash_login`<br>`%user%/.bash_aliases`<br>`%user%/.kshrc`<br>`%user%/.zshenv`<br>`%user%/.zlogin`<br>`%user%/.zlogout`<br>`%user%/.config/fish/config.fish`<br>`%user%/.config/fish/conf.d/` | quick |  | T1546.004 | art_persistence |
+| `nix_shell_history` | What did each user type? | `%user%/.bash_history`<br>`%user%/.zsh_history`<br>`%user%/.sh_history`<br>`%user%/.ash_history`<br>`%user%/.local/share/fish/fish_history` | quick |  | T1059.004, T1070.003 | art_shell_history |
+| `nix_app_history` | What did each user do inside editors, interpreters and database clients? | `%user%/.python_history`<br>`%user%/.mysql_history`<br>`%user%/.psql_history`<br>`%user%/.viminfo`<br>`%user%/.lesshst`<br>`%user%/.sqlite_history`<br>`%user%/.rediscli_history`<br>`%user%/.node_repl_history`<br>`%user%/.dbshell`<br>`%user%/.wget-hsts` | quick |  | T1059 | art_app_history |
+| `nix_ssh_rc` | What runs when somebody logs in over SSH, before their shell? | `/etc/ssh/sshrc`<br>`%user%/.ssh/rc`<br>`%user%/.ssh/environment` | quick |  | T1546.004 | art_persistence |
 
 ## Linux only
 
-6 artifacts, 2 without a parser.
+23 artifacts, 8 without a parser.
 
 | Artifact | Question | Paths | Profile | Admin | ATT&CK | Parser |
 |---|---|---|---|---|---|---|
 | `lin_identity` | Which host is this, and in what time zone? | `/etc/hostname`<br>`/etc/machine-id`<br>`/etc/timezone`<br>`/etc/os-release` | quick |  |  | art_machine_info_linux |
 | `lin_passwords` | Which accounts have a password, and when was it changed? | `/etc/shadow`<br>`/etc/gshadow` | quick | yes | T1003.008 |  |
+| `lin_password_backups` | Which accounts had a password before the last change? | `/etc/shadow-`<br>`/etc/gshadow-` | quick | yes | T1136.001 |  |
+| `lin_sessions` | Who is logged in now? | `/run/utmp` | quick |  | T1078 |  |
 | `lin_journal` | The same, on hosts that only keep the systemd journal. | `/var/log/journal/`<br>`/run/log/journal/` | quick |  | T1078, T1070.002 | art_log_auth, art_log_syslog |
+| `lin_audit_config` | What does auditd watch, and has it been weakened? | `/etc/audit/` | quick | yes | T1562.012 | art_auditd_config |
 | `lin_systemd_units` | Which services and timers start on their own? | `/etc/systemd/system/`<br>`/lib/systemd/system/`<br>`/usr/lib/systemd/system/`<br>`/etc/systemd/user/`<br>only `*.service`, `*.timer` | quick |  | T1543.002, T1053.006 | art_persistence, art_tasks_linux |
 | `lin_preload` | Is a library forced into every process? Any entry in ld.so.preload is a strong sign of a rootkit. | `/etc/ld.so.preload`<br>`/etc/ld.so.conf.d/` | quick |  | T1574.006 | art_persistence |
-| `lin_pam_modules` | Are there authentication modules where only the distribution should put them? | `/lib/security/` | quick |  | T1556.003 |  |
+| `lin_pam_modules` | Are there authentication modules where only the distribution should put them? | `/lib/security/`<br>`/lib64/security/`<br>`/lib/x86_64-linux-gnu/security/`<br>`/lib/aarch64-linux-gnu/security/`<br>`/lib/i386-linux-gnu/security/`<br>`/lib/arm-linux-gnueabihf/security/` | quick |  | T1556.003 |  |
+| `lin_systemd_dropins` | Which services were changed without touching their file, and what starts them? Drop-ins, sockets, watched paths and links that enable them. | `/etc/systemd/system/`<br>`/etc/systemd/user/`<br>only `*.conf`, `*.socket`, `*.path`, `*.mount`, `*.automount`, `*.target` | quick |  | T1543.002 | art_persistence |
+| `lin_systemd_vendor` | The same, where packages put theirs. | `/lib/systemd/system/`<br>`/usr/lib/systemd/system/`<br>only `*.conf`, `*.socket`, `*.path` | quick |  | T1543.002 | art_persistence |
+| `lin_systemd_local` | Are there units where few people look? Installed by hand, or created on the fly with systemd-run and gone after a restart. | `/usr/local/lib/systemd/system/`<br>`/run/systemd/system/`<br>`/run/systemd/transient/` | quick |  | T1543.002 |  |
+| `lin_systemd_user` | Which services has each user started for themselves, without being root? | `%user%/.config/systemd/user/`<br>`%user%/.local/share/systemd/user/` | quick |  | T1543.002, T1053.006 | art_persistence, art_tasks_linux |
+| `lin_systemd_generators` | Does a program write units at every boot? | `/etc/systemd/system-generators/`<br>`/usr/local/lib/systemd/system-generators/`<br>`/etc/systemd/user-generators/` | quick |  | T1543.002 | art_persistence |
+| `lin_systemd_config` | Does the journal survive a restart, and how is systemd set up? | `/etc/systemd/`<br>only `*.conf` | quick |  | T1562.001 |  |
+| `lin_at_anacron` | Which jobs were left for later with at, or run by anacron? | `/var/spool/at/`<br>`/etc/anacrontab`<br>`/var/spool/anacron/`<br>`/etc/at.allow`<br>`/etc/at.deny` | quick |  | T1053.002, T1053.003 | art_tasks_linux |
+| `lin_udev` | What runs when a device is connected? | `/etc/udev/rules.d/`<br>`/run/udev/rules.d/`<br>`/usr/local/lib/udev/rules.d/` | quick |  | T1546.017 | art_persistence |
+| `lin_modules_load` | Which kernel modules are loaded at boot, with which options, and what runs in their place? | `/etc/modules`<br>`/etc/modules-load.d/`<br>`/etc/modprobe.d/`<br>`/etc/modprobe.conf` | quick |  | T1547.006 | art_persistence |
+| `lin_kernel_settings` | Were protections of the kernel turned off, and what is added to its boot? | `/etc/sysctl.conf`<br>`/etc/sysctl.d/`<br>`/etc/default/grub`<br>`/etc/default/grub.d/`<br>`/etc/initramfs-tools/hooks/`<br>`/etc/initramfs-tools/scripts/`<br>`/etc/dracut.conf.d/`<br>`/etc/binfmt.d/` | quick |  | T1562.001, T1542 |  |
+| `lin_autostart` | What opens with the desktop? | `/etc/xdg/autostart/`<br>`%user%/.config/autostart/`<br>`%user%/.xprofile`<br>`%user%/.xinitrc`<br>`%user%/.xsession` | quick |  | T1547.013 | art_persistence |
+| `lin_package_hooks` | Does something run on every update, and where do packages come from? | `/etc/apt/apt.conf`<br>`/etc/apt/apt.conf.d/`<br>`/etc/apt/sources.list`<br>`/etc/apt/sources.list.d/`<br>`/etc/dpkg/dpkg.cfg.d/`<br>`/etc/yum.conf`<br>`/etc/yum.repos.d/`<br>`/etc/yum/pluginconf.d/`<br>`/etc/dnf/dnf.conf`<br>`/etc/dnf/plugins/` | quick |  | T1546.016 | art_persistence |
+| `lin_network_hooks` | What runs when the network comes up? | `/etc/NetworkManager/dispatcher.d/`<br>`/etc/networkd-dispatcher/`<br>`/etc/network/interfaces`<br>`/etc/network/interfaces.d/`<br>`/etc/network/if-pre-up.d/`<br>`/etc/network/if-up.d/`<br>`/etc/network/if-down.d/`<br>`/etc/network/if-post-down.d/`<br>`/etc/dhcp/dhclient-enter-hooks.d/`<br>`/etc/dhcp/dhclient-exit-hooks.d/` | quick |  | T1546 | art_persistence |
+| `lin_polkit` | Who may do privileged things without sudo? | `/etc/polkit-1/rules.d/`<br>`/etc/polkit-1/localauthority/` | quick | yes | T1548 |  |
 
 ## macOS only
 

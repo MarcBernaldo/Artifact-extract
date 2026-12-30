@@ -32,3 +32,17 @@
   depth: 1
   attack: [T1546.004, T1556.003]
   parser: [art_persistence]
+
+- id: nix_environment
+  question: Which variables and commands reach every session, whatever the shell?
+  paths: [/etc/environment, /etc/bashrc, /etc/zshrc, /etc/zprofile, /etc/zshenv, /etc/zsh/]
+  depth: 1
+  attack: [T1546.004, T1574.006]
+  parser: [art_persistence]
+
+- id: nix_inetd
+  question: Does a connection to a port start a program?
+  paths: [/etc/inetd.conf, /etc/xinetd.conf, /etc/xinetd.d/]
+  depth: 1
+  attack: [T1543]
+  parser: null
