@@ -25,7 +25,12 @@ has() { grep -q -- "$2" "$1"; }
 # shellcheck disable=SC2329
 hasnt() { ! grep -q -- "$2" "$1"; }
 # shellcheck disable=SC2329
-eq() { [ "$1" = "$2" ] || { echo "        got '$1', expected '$2'"; return 1; }; }
+eq() {
+    [ "$1" = "$2" ] && return 0
+    echo "        got '$1', expected '$2'"
+    [ -n "$GITHUB_ACTIONS" ] && echo "::warning::got '$(echo "$1" | head -n 3 | tr '\n' ';')', expected '$(echo "$2" | head -n 3 | tr '\n' ';')'"
+    return 1
+}
 # shellcheck disable=SC2329
 json_ok() {
     command -v python3 >/dev/null 2>&1 || return 0

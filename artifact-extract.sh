@@ -1634,7 +1634,8 @@ hash_executables() {
         some() {
             [ $# = 0 ] && return
             case "$SHA_TOOL" in
-                sha256sum) sha256sum "$@" ;;
+                # The one of FreeBSD puts a * before the name.
+                sha256sum) sha256sum "$@" | sed "s/^\([0-9a-f]*\) \*/\1  /" ;;
                 sha256) for f do printf "%s  %s\n" "$(sha256 -q "$f")" "$f"; done ;;
                 shasum) shasum -a 256 "$@" ;;
                 openssl) openssl dgst -sha256 -r "$@" | sed "s/ \*/  /" ;;
