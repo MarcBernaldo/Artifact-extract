@@ -2,8 +2,7 @@
 
 **The collector does not support ESXi yet.** This page has what is needed to add it: how to build a
 host to test on, what to find out on it first, and what a version that claims to support it must
-pass. The rules in section 2 of [`TESTING.md`](TESTING.md) apply here too. So does its report
-template.
+pass. The rules of [`TESTING.md`](TESTING.md) apply here too.
 
 Why ESXi needs its own tests: its shell looks like Linux and is not. It has busybox, no systemd, no
 package manager, a root filesystem in memory, and disks of virtual machines of hundreds of gigabytes

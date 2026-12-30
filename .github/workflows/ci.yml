@@ -120,6 +120,7 @@ jobs:
           sudo chown -R "$USER" /tmp/out
       - name: Check seals, manifest and contents
         run: |
+          trap 'echo "::error::exit $? at: $BASH_COMMAND"' ERR
           cd /tmp/out && sha256sum -c ./*.sha256
           tar xzf ./*.tar.gz && cd ./*_linux_*/ && sha256sum -c manifest.sha256
           python3 - <<'PY'
