@@ -24,7 +24,7 @@ jobs:
           $PSStyle.OutputRendering = 'PlainText'
           $text = ./tools/Get-ScriptHash.ps1 | Out-String
           $text
-          "```````n$text`n```````" >> $env:GITHUB_STEP_SUMMARY
+          "```````n$text`n``````" >> $env:GITHUB_STEP_SUMMARY
 
   shellcheck:
     runs-on: ubuntu-latest

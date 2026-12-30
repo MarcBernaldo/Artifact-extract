@@ -43,6 +43,9 @@ $errors = @($entries | Where-Object { $_.status -eq 'error' })
 Assert-That ($errors.Count -eq 0) 'no step failed' (($errors | Select-Object -First 5 | ForEach-Object { "$($_.action): $($_.command): $($_.message)" }) -join ' | ')
 $entries | Where-Object { $_.status -notin 'ok', 'error' } | Group-Object action, status | ForEach-Object { Write-Host "        $($_.Count) x $($_.Name)" }
 
+$meta = [System.IO.File]::ReadAllText((Join-Path $root 'metadata.json')) | ConvertFrom-Json
+Assert-That ($meta.outcome -eq 'complete') 'metadata says the run completed' "($($meta.outcome))"
+
 $files = @(Get-ChildItem -LiteralPath $root -Recurse -File -Force)
 function Find-Collected([string]$Suffix) {
     $files | Where-Object { $_.FullName.EndsWith($Suffix, [StringComparison]::OrdinalIgnoreCase) -and $_.Length -gt 0 }

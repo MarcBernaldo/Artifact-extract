@@ -227,4 +227,7 @@ if ($Revert) { Say 'reverting to baseline'; Vm 'revertToSnapshot' @($BASELINE) |
 elseif (-not $KeepRunning) { Say 'stopping guest'; Vm 'stop' @('soft') -Tolerate | Out-Null }
 
 Write-Host "`nCollection retrieved to $ResultDir" -ForegroundColor Green
+# Retrieved is not the same as good: check seals and contents. This unpacks the guest's
+# hives next to the archive, so delete the folder when done with it.
+& (Join-Path $PSScriptRoot 'Test-RealRun.ps1') -Output $ResultDir
 Get-ChildItem $ResultDir | Select-Object Name, @{n = 'MB'; e = { [math]::Round($_.Length / 1MB, 2) } } | Format-Table -AutoSize
