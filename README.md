@@ -97,8 +97,7 @@ pwsh -File tools/Get-ScriptHash.ps1 -Update
 
 [docs/TESTING.md](docs/TESTING.md) has the tests.
 
-**Next:** try it on real machines against KAPE and UAC; integrity of Linux packages; server roles
-(web, containers, IIS, Exchange, SQL Server); [ESXi](docs/TESTING_ESXI.md).
+What comes next is in [docs/ROADMAP.md](docs/ROADMAP.md) (in Spanish).
 
 ## License
 
