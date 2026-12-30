@@ -35,7 +35,7 @@ for line in open(sys.argv[1],"rb"): json.loads(line.decode("utf-8"))' "$1"
 
 # The collector with $1 as its disk module, written to $2.
 build() {
-    awk -v body="$1" '/^#  Main$/ { print "#"; print "collect_disk() { " body "; }"; print "collect_volatile() { :; }" } { print }' \
+    awk -v body="$1" '/^#  Main$/ { print "#"; print "collect_disk() { " body "; }"; print "collect_volatile() { :; }"; print "collect_bodyfile() { :; }" } { print }' \
         "$COLLECTOR" > "$2"
 }
 # run <name> [args...] : sets RC, OUT (output folder), D (extracted collection), M (manifest)
@@ -81,7 +81,7 @@ check 'FIFO recorded, not opened' has "$M" 'fifo.*not a regular file'
 check 'link to /dev/null is recorded with its target' has "$M" 'history -> /dev/null'
 check 'link to a device is not read' [ ! -e "$R/endless" ]
 check 'link to a regular file is followed' eq "$(cat "$R/link" 2>/dev/null)" content
-check 'an empty source is not ok' has "$M" '"bytes":0,"sha256":null.*"status":"degraded","message":"the source is empty"'
+check 'an empty source is not ok' has "$M" '"bytes":0,"sha256":null.*"status":"degraded".*"message":"the source is empty"'
 check 'a sparse giant is skipped and recorded' has "$M" 'sparse file: 3221225472 bytes'
 check 'names with spaces' [ -f "$R/tree/sub/a b.txt" ]
 check 'UTF-8 names are kept as they are' has "$M" "$(printf 'caf\303\251')"
@@ -135,10 +135,52 @@ check '... and the folder is kept' [ -d "$OUT" ] && check '... unpacked' [ -z "$
 DEAD="DEAD_MOUNTS='$S/tree
 '; copy_tree '$S/tree' 3; copy_artifact '$S/tree/sub/a b.txt'; copy_artifact '$S/regular'"
 printf '%s' "$DEAD" > "$T/dead.body"
-awk -v f="$T/dead.body" '/^#  Main$/ { print "#"; print "collect_disk() {"; while ((getline l < f) > 0) print l; print "}" } { print }' "$COLLECTOR" > "$T/dead-artifact-extract.sh"
+awk -v f="$T/dead.body" '/^#  Main$/ { print "#"; print "collect_disk() {"; while ((getline l < f) > 0) print l; print "}"; print "collect_volatile() { :; }"; print "collect_bodyfile() { :; }" } { print }' "$COLLECTOR" > "$T/dead-artifact-extract.sh"
 run dead
 check 'nothing under a dead mount is touched' hasnt "$M" 'a b.txt'
 check '... the rest is' has "$M" 'src/regular.*"status":"ok"'
+
+echo 'Order and times'
+mkdir "$S/body"
+echo x > "$S/body/a|b"; ln -s nowhere "$S/body/dangling"
+echo forged > "$S/body/$(printf 'x\n0|')forged"
+mkdir "$S/body/hidden[1]"; echo no > "$S/body/hidden[1]/inside"
+touch -t 202001020304.05 "$S/body/a|b"
+{ echo "write_bodyfile '$S/body'"; echo "copy_artifact '$S/body/a|b'"; } > "$T/disk.body"
+awk -v f="$T/disk.body" '
+    /^#  Main$/ { print "#"; print "collect_bodyfile() { :; }"; print "collect_volatile() { run_step live live \"$OUT_ROOT/l.txt\" volatile echo live; }"
+        print "collect_disk() {"; while ((getline l < f) > 0) print l; print "}" }
+    { gsub(/\/proc\/mounts/, "\"$MOUNTS\""); print }' "$COLLECTOR" > "$T/order-artifact-extract.sh"
+printf 'proc %s proc rw 0 0\n' "$S/body/hidden[1]" > "$T/mounts"
+MOUNTS="$T/mounts"; export MOUNTS
+TZ=UTC-5 run order
+B="$D/bodyfile/bodyfile.txt"
+check 'without flags, volatile and then disk' eq "$(sed -n 's/.*"action":"\([a-z_]*\)".*"category":"\([a-z]*\)".*/\1:\2/p' "$M" | head -n 3 | tr '\n' ' ')" 'live:volatile bodyfile:disk file_copy:disk '
+check 'bodyfile has a line per file, eleven fields' eq "$(grep -c '^0|.*|[0-9]*|[-a-z]*|[0-9]*|[0-9]*|[0-9]*|[0-9]*|[0-9]*|[0-9]*|[0-9]*$' "$B")" "$(wc -l < "$B" | tr -d ' ')"
+check '... with the right modification time' has "$B" "/a|b|.*|$(stat -c %Y "$S/body/a|b" 2>/dev/null)|"
+check '... links themselves, even dangling' has "$B" 'dangling.*|l'
+check '... and nothing under an excluded mount' hasnt "$B" 'inside'
+if stat --version >/dev/null 2>&1; then check 'a line break in a name cannot forge a line' hasnt "$B" '^0|forged'; fi
+_when=$(TZ=UTC0 stat -c %y "$S/body/a|b" | cut -c1-16 | tr ' ' T)
+check 'the manifest has the source times, in UTC' has "$M" "\"source_modified_utc\":\"$_when:05.*Z\""
+check '... and when each step began' eq "$(grep -vc '"start_utc":"20' "$M")" 0
+check 'the hash to write down is on the screen' has "$T/order.log" "SHA-256: $(cut -c1-64 "$ARCHIVE.sha256")"
+unset MOUNTS
+
+# A clock set back an hour half-way, with a date command that lies.
+mkdir "$T/clockbin"
+cat > "$T/clockbin/date" <<'DATE'
+#!/bin/sh
+# Only the call that asks for the epoch and the time together.
+case "$*" in *'%s '*) [ -f "$MOVED" ] && { echo "1000000000 2001-09-09T01:46:40Z"; exit; } ;; esac
+PATH=/usr/bin:/bin exec date "$@"
+DATE
+chmod +x "$T/clockbin/date"
+build ": > \"\$MOVED\"; copy_artifact '$S/regular'; copy_artifact '$S/link'" "$T/tmp-clock"
+sed "s#^PATH=.*#PATH=\"$T/clockbin:\$PATH\"#" "$T/tmp-clock" > "$T/clock-artifact-extract.sh"
+MOVED="$T/moved"; export MOVED
+run clock
+check 'a change of the clock is recorded, once' eq "$(grep -c '"action":"clock_change"' "$M")" 1
 
 echo 'Archive verification'
 # shellcheck disable=SC2016  # expanded by the generated script

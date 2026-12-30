@@ -37,7 +37,7 @@ What to give the team that runs the EDR:
 | Runs as | Administrator / root, launched by an analyst, never scheduled |
 | Command line | `powershell.exe -ExecutionPolicy Bypass -File artifact-extract.ps1 ...` |
 | Child processes | `reg.exe`, `wevtutil.exe`, `esentutl.exe`, `systeminfo.exe`, `schtasks.exe`, `net.exe`, `query.exe`, `driverquery.exe`, `ipconfig.exe`, `arp.exe`, `route.exe`, `cmd.exe` |
-| Expected alerts | SAM/SECURITY export, shadow copy creation and deletion, raw read of `C:` |
+| Expected alerts | SAM/SECURITY export, shadow copy creation and deletion, raw read of `C:` and any other local NTFS volume |
 | Scope | only the hosts being collected from |
 | Expiry | the length of the case, or the next version |
 
@@ -71,8 +71,9 @@ Get-Content collection_manifest.ndjson | ConvertFrom-Json |
   Where-Object status -in 'error', 'degraded' | Format-Table action, command, message
 ```
 
-If `reg.exe` is blocked, the hives come from the shadow copy instead; `tool_unavailable` in the
-manifest says so. If the EDR kills the process, the folder stays unsealed and `outcome` in
+If the shadow copy is blocked, the hives come from `reg.exe` instead, and the other locked files
+from `esentutl.exe`; `vss_snapshot` in the manifest says so. If those are blocked too, each
+missing hive has its own error. If the EDR kills the process, the folder stays unsealed and `outcome` in
 `metadata.json` is still `null`.
 
 ## 5. Afterwards

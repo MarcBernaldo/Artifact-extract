@@ -32,7 +32,8 @@ function Assert-Throws {
 # Pull the reader functions out of the collector without running it.
 $collector = Join-Path (Split-Path -Parent $PSScriptRoot) 'artifact-extract.ps1'
 if (-not (Test-Path -LiteralPath $collector)) { throw "collector not found at $collector" }
-$wanted = 'Read-RawBytes', 'Open-NtfsVolume', 'Invoke-NtfsFixup', 'Get-NtfsDataRuns', 'Export-NtfsMetafile'
+$wanted = 'Read-RawBytes', 'Open-NtfsVolume', 'Invoke-NtfsFixup', 'Get-NtfsDataRuns', 'Export-NtfsMetafile',
+    'Read-MftRecord', 'Read-NtfsRuns', 'Get-NtfsAttributeList', 'Get-NtfsStream'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($collector, [ref]$null, [ref]$null)
 $defs = $ast.FindAll({
         param($n)
@@ -108,7 +109,7 @@ try {
         $raw = Read-RawBytes -Vol $vol -Offset $vol.MftOffset -Count $vol.RecordSize
         Assert-Equal 'FILE' ([System.Text.Encoding]::ASCII.GetString($raw, 0, 4)) 'record 0 is a FILE record'
 
-        $fixed = Invoke-NtfsFixup -Record $raw -SectorSize $vol.BytesPerSector
+        $fixed = Invoke-NtfsFixup -Record $raw
         Assert-Equal 0xBEEF ([BitConverter]::ToUInt16($fixed, (1 * $SECTOR) - 2)) 'fixup: sector 1 tail restored'
         Assert-Equal 0xF00D ([BitConverter]::ToUInt16($fixed, (2 * $SECTOR) - 2)) 'fixup: sector 2 tail restored'
 
@@ -146,12 +147,107 @@ try {
     }
     finally { $vol2.Stream.Dispose() }
 
-    # The $MFT on a real volume runs to several GB; every bound in the copy loop has to
-    # stay 64-bit or [math]::Min() picks its Int32 overload and throws mid-extraction.
-    Write-Host "`n64-bit bounds" -ForegroundColor Cyan
-    $big = [long]4693164032; $chunkMax = [long]8MB
-    Assert-Equal 8388608 ([int][math]::Min($chunkMax, $big)) 'copy loop: multi-GB run length does not overflow Int32'
-    Assert-Equal 8388608 ([int][math]::Min([math]::Min($chunkMax, $big), $big)) 'copy loop: multi-GB remaining size does not overflow Int32'
+    Write-Host "`nDamaged record" -ForegroundColor Cyan
+    [BitConverter]::GetBytes([long]$REAL_SIZE).CopyTo($img, $a + 0x30)
+    $img[$rec + (2 * $SECTOR) - 2] = 0x77
+    [System.IO.File]::WriteAllBytes($imgPath, $img)
+    $vol3 = Open-NtfsVolume -Path $imgPath
+    try {
+        Assert-Throws { Export-NtfsMetafile -Vol $vol3 -RecordNumber 0 -StreamName '' -Target $outPath } `
+            'check value mismatch in sector 2' 'fixup: a torn record is refused'
+    }
+    finally { $vol3.Stream.Dispose() }
+
+    # A fragmented $MFT: record 0 holds only the first run and an $ATTRIBUTE_LIST; the rest
+    # is described by record 5, which itself lies in the second fragment. Clusters are 512
+    # bytes here, so a 1024-byte record takes two of them.
+    foreach ($resident in $true, $false) {
+        Write-Host "`n`$ATTRIBUTE_LIST ($(if ($resident) { 'resident' } else { 'non-resident' }))" -ForegroundColor Cyan
+        $frag = New-Object byte[] (64 * 512)
+        for ($i = 0; $i -lt $frag.Length; $i++) { $frag[$i] = [byte]([math]::Floor($i / 512) + 1) }
+        [Array]::Clear($frag, 0, 512)
+        [System.Text.Encoding]::ASCII.GetBytes('NTFS    ').CopyTo($frag, 3)
+        [BitConverter]::GetBytes([uint16]512).CopyTo($frag, 0x0B); $frag[0x0D] = 1
+        [BitConverter]::GetBytes([long]4).CopyTo($frag, 0x30); $frag[0x40] = 0xF6
+        # Pieces of the $MFT: VCN 0-7 at cluster 4 (records 0-3), 8-11 at 30 (records 4-5),
+        # 12-15 at 20.
+        $entries = foreach ($e in @(0, 0), @(8, 1), @(12, 5)) {
+            $b = New-Object byte[] 0x20
+            [BitConverter]::GetBytes([uint32]0x80).CopyTo($b, 0); [BitConverter]::GetBytes([uint16]0x20).CopyTo($b, 4)
+            $b[7] = 0x1A; [BitConverter]::GetBytes([long]$e[0]).CopyTo($b, 8)
+            # A reuse count in the top 16 bits, which is not part of the record number.
+            [BitConverter]::GetBytes([long]($e[1] -bor (3L -shl 48))).CopyTo($b, 0x10)
+            , $b
+        }
+        $list = [byte[]]($entries | ForEach-Object { $_ })
+        function New-DataAttribute([long]$Vcn, [long]$Size, [byte[]]$Runs, [int]$Type = 0x80) {
+            $b = New-Object byte[] 0x50
+            [BitConverter]::GetBytes([uint32]$Type).CopyTo($b, 0); [BitConverter]::GetBytes([uint32]0x50).CopyTo($b, 4)
+            $b[8] = 1; [BitConverter]::GetBytes($Vcn).CopyTo($b, 0x10)
+            [BitConverter]::GetBytes([uint16]0x40).CopyTo($b, 0x20)
+            [BitConverter]::GetBytes($Size).CopyTo($b, 0x30); $Runs.CopyTo($b, 0x40)
+            return , $b
+        }
+        function Set-Record([int]$Offset, [byte[]]$Attributes) {
+            [Array]::Clear($frag, $Offset, 1024)
+            [System.Text.Encoding]::ASCII.GetBytes('FILE').CopyTo($frag, $Offset)
+            [BitConverter]::GetBytes([uint16]0x30).CopyTo($frag, $Offset + 4)
+            [BitConverter]::GetBytes([uint16]3).CopyTo($frag, $Offset + 6)
+            [BitConverter]::GetBytes([uint16]0x38).CopyTo($frag, $Offset + 0x14)
+            $Attributes.CopyTo($frag, $Offset + 0x38)
+            [BitConverter]::GetBytes([uint32]::MaxValue).CopyTo($frag, $Offset + 0x38 + $Attributes.Length)
+            foreach ($end in 510, 1022) { $frag[$Offset + $end] = 0; $frag[$Offset + $end + 1] = 0 }
+        }
+        if ($resident) {
+            $attrList = New-Object byte[] (0x18 + $list.Length)
+            [BitConverter]::GetBytes([uint32]0x20).CopyTo($attrList, 0); [BitConverter]::GetBytes([uint32]$attrList.Length).CopyTo($attrList, 4)
+            [BitConverter]::GetBytes([uint32]$list.Length).CopyTo($attrList, 0x10); [BitConverter]::GetBytes([uint16]0x18).CopyTo($attrList, 0x14)
+            $list.CopyTo($attrList, 0x18)
+        }
+        else {
+            $attrList = New-DataAttribute 0 $list.Length ([byte[]]@(0x11, 1, 50, 0)) 0x20
+            $list.CopyTo($frag, 50 * 512)
+        }
+        $total = (16 * 512) - 100
+        Set-Record (4 * 512) ([byte[]]($attrList + (New-DataAttribute 0 $total ([byte[]]@(0x11, 8, 4, 0)))))
+        Set-Record (6 * 512) (New-DataAttribute 8 0 ([byte[]]@(0x11, 4, 30, 0)))
+        Set-Record (32 * 512) (New-DataAttribute 12 0 ([byte[]]@(0x11, 4, 20, 0)))
+        [System.IO.File]::WriteAllBytes($imgPath, $frag)
+        $want = New-Object byte[] $total
+        [Array]::Copy($frag, 4 * 512, $want, 0, 8 * 512); [Array]::Copy($frag, 30 * 512, $want, 8 * 512, 4 * 512)
+        [Array]::Copy($frag, 20 * 512, $want, 12 * 512, (4 * 512) - 100)
+        $vol4 = Open-NtfsVolume -Path $imgPath
+        try { Export-NtfsMetafile -Vol $vol4 -RecordNumber 0 -StreamName '' -Target $outPath } finally { $vol4.Stream.Dispose() }
+        Assert-Equal ([BitConverter]::ToString($want)) ([BitConverter]::ToString([System.IO.File]::ReadAllBytes($outPath))) 'every piece is found, through a record that is in a later one'
+    }
+
+    # The $MFT on a real volume runs to several GB, and a bound that is not 64-bit throws
+    # part-way. Hence a stand-in device: 5 GB long, of zeros, that keeps nothing.
+    Write-Host "`nOver 4 GB" -ForegroundColor Cyan
+    $img[$rec + (2 * $SECTOR) - 2] = 1
+    $img[0x0D] = 0xF1                                       # 2^15 sectors: 16 MB clusters
+    [BitConverter]::GetBytes([long]0).CopyTo($img, 0x30)
+    [System.IO.File]::WriteAllBytes($imgPath, $img)
+    $vol5 = Open-NtfsVolume -Path $imgPath
+    try {
+        Assert-Equal (16MB) $vol5.ClusterSize 'boot sector: cluster size over 64 KB'
+        # 320 clusters, all sparse: nothing is read, and writing is cut short by the target.
+        $vol5.MftOffset = $rec
+        [BitConverter]::GetBytes([long]5GB).CopyTo($img, $a + 0x30)
+        ([byte[]]@(0x02, 0x40, 0x01, 0x00)).CopyTo($img, $a + 0x40)
+        $vol5.Stream.Dispose(); [System.IO.File]::WriteAllBytes($imgPath, $img)
+        $vol5.Stream = [System.IO.File]::OpenRead($imgPath)
+        $body = ($defs | Where-Object { $_.Name -eq 'Export-NtfsMetafile' }).Extent.Text
+        if (-not $body.Contains('[System.IO.File]::Create($Target)')) { throw 'the reader no longer opens its target the way this test replaces' }
+        $script:Written = 0L
+        $sink = New-Object PSObject
+        $sink | Add-Member ScriptMethod Write { param($b, $o, $n) $script:Written += $n }
+        $sink | Add-Member ScriptMethod Dispose { }
+        . ([scriptblock]::Create($body.Replace('[System.IO.File]::Create($Target)', '$sink')))
+        Export-NtfsMetafile -Vol $vol5 -RecordNumber 0 -StreamName '' -Target 'unused'
+        Assert-Equal 5GB $script:Written 'copy loop: 5 GB in one run'
+    }
+    finally { $vol5.Stream.Dispose() }
 }
 finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 

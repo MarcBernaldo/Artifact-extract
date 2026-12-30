@@ -7,7 +7,7 @@
 # POSIX sh (no bashisms) so it runs on busybox/dash appliances too.
 # Run as root for full coverage; degrades gracefully otherwise.
 
-COLLECTOR_VERSION='0.3.0'
+COLLECTOR_VERSION='0.4.0'
 
 # --- Hostile environment ------------------------------------------------------------
 # The collection holds /etc/shadow: nothing written here may be readable by anyone else.
@@ -28,10 +28,11 @@ export PATH LC_ALL
 
 STEP_TIMEOUT=300          # seconds any single command may take
 COPY_TIMEOUT=900          # ... and any single file copy
+BODYFILE_TIMEOUT=1800     # ... and listing the whole filesystem
 JOURNAL_MAX_MB=1024       # raw journal kept by the quick profile, newest first
 RESERVE_KB=524288         # never fill the destination to the last block
 
-# --- Defaults / flag parsing (categories additive; default = disk only) -------------
+# --- Defaults / flag parsing (default = volatile + disk; naming any selects only those)
 DISK=0; VOLATILE=0; MEMORY=0; PROFILE='quick'; OUTPUT=''; KEEP_FOLDER=0; CASE_ID=''; OPERATOR=''
 
 usage() {
@@ -42,8 +43,8 @@ Usage: sh artifact-extract.sh [--disk] [--volatile] [--memory] [--all]
                               [--profile quick|full] [--output <path>] [--keep-folder]
                               [--case <id>] [--operator <name>]
 
-  (no flags)     disk only ([root]/)          --volatile     live captures
-  --disk         disk artifacts, explicit      --memory       memory image (stub in v1)
+  (no flags)     live captures, then disk      --volatile     live captures only
+  --disk         disk artifacts only           --memory       memory image (stub in v1)
   --all          disk + volatile + memory      --profile      collection depth
   --output       destination root              --keep-folder  keep uncompressed folder
                  (default: <script dir>/result)
@@ -78,7 +79,7 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-[ "$DISK" = 0 ] && [ "$VOLATILE" = 0 ] && [ "$MEMORY" = 0 ] && DISK=1
+[ "$DISK" = 0 ] && [ "$VOLATILE" = 0 ] && [ "$MEMORY" = 0 ] && { DISK=1; VOLATILE=1; }
 case "$PROFILE" in quick|full) ;; *) echo "Invalid profile: $PROFILE" >&2; exit 64 ;; esac
 
 # Default destination: a 'result' folder next to this script (not the current directory),
@@ -206,7 +207,21 @@ json_escape() {   # escape a string for embedding in JSON
       | tr -d '\001-\010\013\014\016-\037\177' | tr -d '\n\r'
 }
 
+# clock : NOW_UTC, and UP_CS, hundredths of a second since boot. The second does not move
+# when somebody sets the clock, so it times the steps and gives such a change away.
+clock() {
+    _ck=$(date -u '+%s %Y-%m-%dT%H:%M:%SZ'); NOW_UTC=${_ck#* }; NOW_S=${_ck%% *}
+    if read -r _up _ 2>/dev/null < /proc/uptime; then
+        _cs=${_up#*.}; UP_CS=$(( ${_up%.*} * 100 + 1$_cs - 100 ))
+    else UP_CS=$(( NOW_S * 100 )); fi
+}
+clock; CLOCK_BASE=$(( NOW_S - UP_CS / 100 ))
+STEP_UTC=''; STEP_CS=''; SRC_TIMES=''
+# begin : the next manifest line describes something that starts now.
+begin() { clock; STEP_UTC=$NOW_UTC; STEP_CS=$UP_CS; SRC_TIMES=''; }
+
 # manifest <action> <command> <target-abs|-> <category> <exit|-> <bytes> <sha> <ms> <status> [message]
+# After a 'begin' the start and the duration are its own, and <ms> is ignored.
 # NOTE: POSIX sh has no local scope, so every variable here is namespaced (_j*) to avoid
 # clobbering the caller's variables (run_step/copy_artifact reuse _msg, _exit, ...).
 manifest() {
@@ -219,15 +234,25 @@ manifest() {
     _jsha="$7"; if [ -z "$_jsha" ]; then _jsha='null'; else _jsha="\"$_jsha\""; fi
     _jmsg=''
     [ -n "${10}" ] && _jmsg=",\"message\":\"$(json_escape "${10}")\""
-    printf '{"ts_utc":"%s","action":"%s","command":"%s","target":%s,"category":"%s","exit_code":%s,"bytes":%s,"sha256":%s,"duration_ms":%s,"status":"%s"%s}\n' \
-        "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
-        "$(json_escape "$1")" "$(json_escape "$2")" "$_jrel" "$4" "$_jexit" "${6:-0}" "$_jsha" "${8:-0}" "$9" "$_jmsg" \
+    clock
+    _jstart=${STEP_UTC:-$NOW_UTC}; _jms=${8:-0}
+    [ -n "$STEP_CS" ] && _jms=$(( (UP_CS - STEP_CS) * 10 ))
+    _jtimes="$SRC_TIMES"; STEP_UTC=''; STEP_CS=''; SRC_TIMES=''
+    printf '{"ts_utc":"%s","start_utc":"%s","action":"%s","command":"%s","target":%s,"category":"%s","exit_code":%s,"bytes":%s,"sha256":%s,"duration_ms":%s,"status":"%s"%s%s}\n' \
+        "$NOW_UTC" "$_jstart" \
+        "$(json_escape "$1")" "$(json_escape "$2")" "$_jrel" "$4" "$_jexit" "${6:-0}" "$_jsha" "$_jms" "$9" "$_jtimes" "$_jmsg" \
         >> "$MANIFEST"
     case "$9" in
         ok) C_OK=$((C_OK+1)) ;; error) C_ERR=$((C_ERR+1)) ;;
         skipped) C_SKIP=$((C_SKIP+1)) ;; degraded) C_DEGRADED=$((C_DEGRADED+1)) ;;
     esac
     C_BYTES=$((C_BYTES + ${6:-0}))
+    _off=$(( NOW_S - UP_CS / 100 - CLOCK_BASE ))
+    if [ "$_off" -gt 2 ] || [ "$_off" -lt -2 ]; then
+        CLOCK_BASE=$(( CLOCK_BASE + _off ))
+        manifest clock_change 'date against /proc/uptime' - meta - 0 '' 0 degraded "the system clock moved $_off s during the collection; times before and after this line are not comparable"
+        log "  the system clock moved $_off s during the collection" WARN
+    fi
 }
 
 # --- Destination space --------------------------------------------------------------
@@ -250,6 +275,10 @@ has_room() {
 # Touching a path under a dead NFS or CIFS mount blocks the shell itself, where no
 # timeout can reach. Each network mount is probed once and avoided if it does not answer.
 DEAD_MOUNTS=''
+# /proc/mounts writes spaces and the like in octal. Decodes _mp in place.
+unescape_mount() {
+    case "$_mp" in *\\*) _mp=$(printf '%b' "$(printf '%s' "$_mp" | sed 's/\\\([0-7][0-7][0-7]\)/\\0\1/g')") ;; esac
+}
 probe_mounts() {
     [ -r /proc/mounts ] || return 0
     while read -r _dev _mp _type _rest; do
@@ -257,7 +286,7 @@ probe_mounts() {
             nfs|nfs4|cifs|smb3|smbfs|ceph|9p|afs|lustre|glusterfs|ocfs2|gfs2|fuse.*) ;;
             *) continue ;;
         esac
-        _mp=$(printf '%b' "$(printf '%s' "$_mp" | sed 's/\\\([0-7][0-7][0-7]\)/\\0\1/g')")
+        unescape_mount
         timed 10 ls -d "$_mp/." >/dev/null 2>&1
         [ $? = 124 ] || continue
         DEAD_MOUNTS="$DEAD_MOUNTS$_mp
@@ -286,7 +315,7 @@ fail_status() { if [ "$IS_ROOT" = 1 ]; then echo error; else echo degraded; fi; 
 run_step() {
     _action="$1"; _disp="$2"; _target="$3"; _cat="$4"; shift 4
     _dir="${_target%/*}"; [ -d "$_dir" ] || mkdir -p "$_dir" 2>/dev/null
-    _t0=$(date '+%s'); _status='ok'; _msg=''; _exit=0
+    begin; _status='ok'; _msg=''; _exit=0
     if ! has_room 0; then
         manifest "$_action" "$_disp" - "$_cat" - 0 '' 0 error 'not enough free space at the destination'
         log "  $_action -> error: not enough free space" WARN
@@ -296,7 +325,6 @@ run_step() {
         _exit=$?; _status=$(fail_status); _msg="exit code $_exit"
         [ "$_exit" = 124 ] && _msg="stopped after ${STEP_TIMEOUT}s; the output is partial"
     }
-    _t1=$(date '+%s'); _ms=$(( (_t1 - _t0) * 1000 ))
     _bytes=0; _sha=''
     if [ -f "$_target" ]; then
         _bytes=$(wc -c < "$_target" 2>/dev/null | tr -d ' ')
@@ -304,9 +332,26 @@ run_step() {
         [ "$_bytes" -gt 0 ] && _sha=$(sha256_of "$_target")
         if [ "$_bytes" = 0 ] && [ "$_status" = ok ]; then _status='degraded'; _msg='no output produced'; fi
     elif [ "$_status" = ok ]; then _status='degraded'; _msg='no output produced'; fi
-    manifest "$_action" "$_disp" "$_target" "$_cat" "$_exit" "$_bytes" "$_sha" "$_ms" "$_status" "$_msg"
+    manifest "$_action" "$_disp" "$_target" "$_cat" "$_exit" "$_bytes" "$_sha" 0 "$_status" "$_msg"
     [ "$_status" != ok ] && log "  $_action -> $_status${_msg:+: $_msg}" WARN
     return 0
+}
+
+# describe <file> : _size and SRC_TIMES. Copying a file changes its access time, and the
+# copy can only keep the modification one, so the originals are written down first.
+if stat -Lc '%s|%x|%y|%z' / >/dev/null 2>&1; then HAVE_STAT=1; else HAVE_STAT=0; fi
+iso() { _it=${1#* }; ISO="${1%% *}T${_it%% *}Z"; }      # 2026-01-02 03:04:05.678 +0000
+describe() {
+    if [ "$HAVE_STAT" = 1 ] && _st=$(TZ=UTC0 stat -Lc '%s|%x|%y|%z' "$1" 2>/dev/null); then
+        _size=${_st%%|*}; _st=${_st#*|}
+        iso "${_st%%|*}"; SRC_TIMES=",\"source_accessed_utc\":\"$ISO\""; _st=${_st#*|}
+        iso "${_st%%|*}"; SRC_TIMES="$SRC_TIMES,\"source_modified_utc\":\"$ISO\""
+        iso "${_st#*|}"; SRC_TIMES="$SRC_TIMES,\"source_changed_utc\":\"$ISO\""
+    else
+        # shellcheck disable=SC2012  # the size field of a single, known file
+        _size=$(ls -lnL "$1" 2>/dev/null | awk 'NR==1 {print $5}')
+    fi
+    _size=${_size:-0}
 }
 
 # copy_artifact <source-abs> : copy a file into [root]/ preserving its absolute path
@@ -326,8 +371,7 @@ copy_artifact() {
             manifest file_copy "cp $_src" - disk - 0 '' 0 skipped 'not a regular file (FIFO, socket or device)'
         return 0
     fi
-    # shellcheck disable=SC2012  # the size field of a single, known file
-    _size=$(ls -lnL "$_src" 2>/dev/null | awk 'NR==1 {print $5}'); _size=${_size:-0}
+    begin; describe "$_src"
     # A sparse file reads back at its apparent size: /var/log/lastlog is indexed by UID,
     # and directory-service UIDs make it hundreds of GB of zeros on a few KB of disk.
     if [ "$_size" -gt 1073741824 ]; then
@@ -428,6 +472,50 @@ copy_journal() {
         INCOMPLETE=1
         log "  $_omitted older journal file(s) left out - use --profile full for all of them" WARN
     fi
+}
+
+# Every file of the host with its times, owner and size, in mactime format. Taken before the
+# first copy, because reading a file changes its access time. Kernel and network filesystems
+# are left out: the first hold no files, the second are not this host's.
+collect_bodyfile() { write_bodyfile /; }
+write_bodyfile() {
+    if ! stat -c '%n' / >/dev/null 2>&1; then
+        INCOMPLETE=1
+        manifest bodyfile "stat of every file under $1" - disk - 0 '' 0 skipped 'this stat has no -c option'
+        log '  no bodyfile: this stat has no -c option' WARN
+        return 0
+    fi
+    log 'Listing every file with its times (bodyfile)'
+    _bf_root="$1"; _nl='
+'
+    # An old stat does not know the creation time.
+    _birth='%W'; case "$(stat -c '%W' / 2>/dev/null)" in ''|*[!0-9]*) _birth=0 ;; esac
+    _fields="%i|%A|%u|%g|%s|%X|%Y|%Z|$_birth"
+    set -- -path "$OUT_ROOT"
+    if [ -r /proc/mounts ]; then
+        while read -r _dev _mp _type _rest; do
+            case "$_type" in
+                proc|sysfs|cgroup|cgroup2|devpts|debugfs|tracefs|securityfs|pstore|bpf|configfs|fusectl|mqueue|hugetlbfs|binfmt_misc|nsfs|rpc_pipefs|selinuxfs|efivarfs|autofs) ;;
+                nfs|nfs4|cifs|smb3|smbfs|ceph|9p|afs|lustre|glusterfs|ocfs2|gfs2|fuse.*) ;;
+                *) continue ;;
+            esac
+            unescape_mount
+            # find takes a pattern, not a path.
+            case "$_mp" in *[][*?\\]*) _mp=$(printf '%s' "$_mp" | sed 's/[][*?\\]/\\&/g') ;; esac
+            set -- "$@" -o -path "$_mp"
+        done < /proc/mounts
+    fi
+    # A line break in a name would let whoever chose it write lines of their own: those are
+    # quoted by stat. Files that vanish while being listed are normal; the rest is not.
+    _limit_was=$STEP_TIMEOUT; STEP_TIMEOUT=$BODYFILE_TIMEOUT
+    # shellcheck disable=SC2016  # expanded by the inner shell
+    run_step bodyfile "find $_bf_root -exec stat {} +" "$OUT_ROOT/bodyfile/bodyfile.txt" disk sh -c '
+        err="$1"; shift
+        "$@" 2>"$err"; rc=$?
+        [ "$rc" -le 1 ] || exit "$rc"
+        ! grep -v "No such file or directory" "$err" >&2' sh "$WORK/bodyfile.err" \
+        find "$_bf_root" \( "$@" \) -prune -o -path "*$_nl*" -exec stat -c "0|%N|$_fields" {} + -o -exec stat -c "0|%n|$_fields" {} +
+    STEP_TIMEOUT=$_limit_was
 }
 
 collect_disk() {
@@ -753,7 +841,7 @@ compress_collection() {
     else rm -f "$_archive.sha256"; fi
     _amb=$(( $(wc -c < "$_archive" | tr -d ' ') / 1048576 ))
     trap '' INT TERM HUP
-    FINAL_ARTIFACT="$_archive"
+    FINAL_ARTIFACT="$_archive"; FINAL_SHA="$_asha"
     log "  archive: $_leaf.tar.gz (${_amb} MB) sha256=$_asha"
     if [ -n "$_why" ]; then
         INCOMPLETE=1
@@ -832,8 +920,8 @@ interrupted() {
 #  Main
 # ==================================================================================
 SELECTED=''
-[ "$DISK" = 1 ] && SELECTED="disk"
 [ "$VOLATILE" = 1 ] && SELECTED="$SELECTED volatile"
+[ "$DISK" = 1 ] && SELECTED="$SELECTED disk"
 [ "$MEMORY" = 1 ] && SELECTED="$SELECTED memory"
 
 trap 'interrupted INT' INT
@@ -867,15 +955,17 @@ KERNEL=$(uname -r 2>/dev/null); OSNAME=$(uname -s 2>/dev/null)
 write_metadata
 
 probe_mounts
-[ "$DISK" = 1 ] && collect_disk
+# Volatile first: copying gigabytes changes, and outlives, what is in memory.
 [ "$VOLATILE" = 1 ] && collect_volatile
+[ "$DISK" = 1 ] && { collect_bodyfile; collect_disk; }
 [ "$MEMORY" = 1 ] && collect_memory
 
 seal complete
-FINAL_ARTIFACT="$OUT_ROOT"
+FINAL_ARTIFACT="$OUT_ROOT"; FINAL_SHA=''
 compress_collection
 
 printf '\nCollection written to: %s\n' "$FINAL_ARTIFACT"
+[ -n "$FINAL_SHA" ] && printf 'SHA-256: %s\nWrite that hash down away from this host: it is what proves the archive is this one.\n' "$FINAL_SHA"
 # Per-step detail lives in the manifest; the exit code only says whether to go and look.
 # Steps marked degraded do not count: an empty log is normal.
 [ "$C_ERR" = 0 ] && [ "$INCOMPLETE" = 0 ] && [ "$IS_ROOT" = 1 ] || exit 2

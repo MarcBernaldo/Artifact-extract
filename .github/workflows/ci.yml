@@ -72,6 +72,7 @@ jobs:
           for l in failed: print("::error::" + l["action"] + ": " + l["command"] + ": " + str(l.get("message")))
           assert not failed, f"{len(failed)} step(s) failed"
           PY
+          grep -q '|/etc/passwd|' bodyfile/bodyfile.txt
           test -s "[root]/etc/shadow" && test -s live_response/process/ps_-axo_pid_user_lstart_args.txt
           find "[root]/var/log/journal" "[root]/run/log/journal" -type f 2>/dev/null | grep -q .
       - uses: actions/checkout@v5
@@ -113,15 +114,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [powershell, pwsh]
+        include:
+          - { engine: powershell, args: "-Vss" }
+          - { engine: pwsh, args: "-All -Profile full -Vss" }
     steps:
       - uses: actions/checkout@v5
       - name: Collect elevated and check the result
         shell: pwsh
         run: |
           $out = Join-Path $env:RUNNER_TEMP 'ae-out'
+          # One from before, for -Vss to find and for the collection to leave alone.
+          $null = Invoke-CimMethod -ClassName Win32_ShadowCopy -MethodName Create -Arguments @{ Volume = 'C:\'; Context = 'ClientAccessible' }
           $before = @(Get-CimInstance Win32_ShadowCopy).Count
-          & ${{ matrix.engine }} -NoProfile -ExecutionPolicy Bypass -File artifact-extract.ps1 -All -Vss -Output $out
+          & ${{ matrix.engine }} -NoProfile -ExecutionPolicy Bypass -File artifact-extract.ps1 ${{ matrix.args }} -Output $out
           $code = $LASTEXITCODE
           & ${{ matrix.engine }} -NoProfile -ExecutionPolicy Bypass -File tests\Test-RealRun.ps1 -Output $out -ExitCode $code -ShadowsBefore $before
           exit $LASTEXITCODE

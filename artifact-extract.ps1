@@ -25,7 +25,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$script:CollectorVersion = '0.3.0'
+$script:CollectorVersion = '0.4.0'
 
 if ($Help) {
     @"
@@ -35,8 +35,8 @@ Usage: .\artifact-extract.ps1 [-Disk] [-Volatile] [-Memory] [-All]
                               [-Profile quick|full] [-Output <path>] [-Vss] [-KeepFolder]
                               [-Case <id>] [-Operator <name>]
 
-  (no flags)   disk only (C\ volume layout)   -Volatile   live captures
-  -Disk        disk artifacts, explicit        -Memory     memory image (stub in v1)
+  (no flags)   live captures, then disk       -Volatile   live captures only
+  -Disk        disk artifacts only             -Memory     memory image (stub in v1)
   -All         disk + volatile + memory        -Profile    collection depth
   -Output      destination root               -KeepFolder keep the uncompressed folder
                (default: <script dir>\result)
@@ -65,12 +65,14 @@ if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
     exit 3
 }
 
-# --- Category resolution (default = disk only; categories are additive) -------------
+# --- Category resolution (default = volatile + disk; naming any selects only those) -------------
 if ($All) { $Disk = $true; $Volatile = $true; $Memory = $true }
-if (-not ($Disk -or $Volatile -or $Memory)) { $Disk = $true }
+if (-not ($Disk -or $Volatile -or $Memory)) { $Disk = $true; $Volatile = $true }
 
 # --- Environment / clock ------------------------------------------------------------
 $script:StartUtc   = (Get-Date).ToUniversalTime()
+$script:RunTime    = [System.Diagnostics.Stopwatch]::StartNew()
+$script:ClockOffset = 0
 # Durations come from a monotonic timer, never from subtracting wall clocks: a time
 # service correcting a skewed host, or a virtual machine syncing to its hypervisor,
 # can move the clock mid-collection and turn every elapsed figure into nonsense.
@@ -122,6 +124,7 @@ $script:Utf8NoBom    = New-Object System.Text.UTF8Encoding($false)
 $script:Counters     = [ordered]@{ ok = 0; error = 0; skipped = 0; degraded = 0; bytes = 0 }
 $script:FinalArtifact = $outRoot
 $script:Incomplete   = $false      # something other than a single step fell short
+$script:FinalHash    = $null
 $script:NativeError  = ''          # stderr of the last native tool, for the manifest
 $script:AclSupported = $true
 $script:FreeReserve  = 512MB       # never fill the destination volume to the last byte
@@ -142,7 +145,7 @@ function Write-Manifest {
     param(
         [string]$Action, [string]$Command, [string]$Target, [string]$Category,
         $ExitCode, [long]$Bytes, [string]$Sha256, [int]$DurationMs, [string]$Status,
-        [string]$Message
+        [string]$Message, $StartUtc, $SourceTimes
     )
     # Paths are recorded relative to the collection root. A target from outside it would
     # throw on Substring, so it is kept whole rather than costing us the manifest line.
@@ -154,8 +157,11 @@ function Write-Manifest {
         else { $Target }
         $rel = $rel.TrimStart('\', '/').Replace('\', '/')
     }
+    $now = (Get-Date).ToUniversalTime()
+    if (-not $StartUtc) { $StartUtc = $now }
     $obj = [ordered]@{
-        ts_utc      = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        ts_utc      = $now.ToString('yyyy-MM-ddTHH:mm:ssZ')
+        start_utc   = $StartUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
         action      = $Action
         command     = $Command
         target      = $rel
@@ -166,6 +172,8 @@ function Write-Manifest {
         duration_ms = $DurationMs
         status      = $Status
     }
+    # A copy keeps the modification time at best, so the original ones are written down.
+    if ($SourceTimes) { foreach ($k in $SourceTimes.Keys) { $obj[$k] = $SourceTimes[$k] } }
     if ($Message) { $obj.message = $Message }
     # This runs outside Invoke-Step's own try/catch, so a transient lock on the manifest
     # would otherwise abandon every remaining step in the calling module.
@@ -177,6 +185,15 @@ function Write-Manifest {
     if ($script:Counters.Contains($Status)) { $script:Counters[$Status]++ }
     $script:Counters.bytes += $Bytes
     if ($rel -and $Sha256) { $script:Hashes[$rel] = $Sha256 }
+    # The stopwatch does not move when somebody sets the clock, so it gives that away.
+    $moved = [int](($now - $script:StartUtc).TotalSeconds - $script:RunTime.Elapsed.TotalSeconds) - $script:ClockOffset
+    if ([math]::Abs($moved) -gt 2) {
+        $script:ClockOffset += $moved
+        Write-Manifest -Action 'clock_change' -Command 'clock against stopwatch' -Target $null -Category 'meta' `
+            -ExitCode $null -Bytes 0 -Sha256 $null -DurationMs 0 -Status 'degraded' `
+            -Message "the system clock moved $moved s during the collection; times before and after this line are not comparable"
+        Write-Log "  the system clock moved $moved s during the collection" 'WARN'
+    }
 }
 
 # --- Native tools -------------------------------------------------------------------
@@ -253,6 +270,27 @@ function Save-NativeOutput {
     ($r.StdOut + $r.StdErr) | Out-File -FilePath $Path -Append:$Append -Encoding UTF8
 }
 
+# --- Paths --------------------------------------------------------------------------
+# Windows refuses paths over 260 characters unless they carry this prefix, and a deep
+# profile folder plus the collection's own root gets there easily.
+function ConvertTo-LongPath {
+    param([string]$Path)
+    if ($Path -match '^[A-Za-z]:\\') { return '\\?\' + $Path }
+    if ($Path -match '^\\\\[^?.]') { return '\\?\UNC' + $Path.Substring(1) }
+    return $Path
+}
+
+function Get-FileDigest {
+    param([string]$Path)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead((ConvertTo-LongPath $Path))
+        try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLower() }
+        finally { $stream.Dispose() }
+    }
+    finally { $sha.Dispose() }
+}
+
 # --- Destination: free space and permissions ----------------------------------------
 # $null when it cannot be told (a network share), in which case nothing is refused.
 function Get-FreeBytes {
@@ -316,10 +354,22 @@ function Invoke-Step {
         [Parameter(Mandatory)][scriptblock]$Script,
         # Exit codes that are an expected condition rather than a failure (a fallback
         # handles them), so they never inflate the error count.
-        [int[]]$BenignExitCodes = @()
+        [int[]]$BenignExitCodes = @(),
+        # The file being copied, to record its own timestamps.
+        [string]$Source = ''
     )
-    $parent = Split-Path -Parent $Target
-    if ($parent -and -not (Test-Path -LiteralPath $parent -ErrorAction SilentlyContinue)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+    $startUtc = (Get-Date).ToUniversalTime()
+    $times = $null
+    if ($Source) {
+        try {
+            $info = New-Object System.IO.FileInfo((ConvertTo-LongPath $Source))
+            $f = 'yyyy-MM-ddTHH:mm:ss.fffffffZ'
+            $times = [ordered]@{ source_created_utc = $info.CreationTimeUtc.ToString($f)
+                source_modified_utc = $info.LastWriteTimeUtc.ToString($f); source_accessed_utc = $info.LastAccessTimeUtc.ToString($f) }
+        }
+        catch { }
+    }
+    [void][System.IO.Directory]::CreateDirectory((ConvertTo-LongPath ([System.IO.Path]::GetDirectoryName($Target))))
 
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $status = 'ok'; $message = $null; $exit = $null
@@ -351,12 +401,11 @@ function Invoke-Step {
     $sw.Stop()
 
     $bytes = 0L; $sha = $null
-    if (Test-Path -LiteralPath $Target -PathType Leaf -ErrorAction SilentlyContinue) {
-        # -Force/-LiteralPath so hidden/system files (desktop.ini, NTUSER.*) and paths with
-        # wildcard chars are handled; hashing failures degrade the step, never abort the run.
+    if ([System.IO.File]::Exists((ConvertTo-LongPath $Target))) {
+        # A hashing failure degrades the step, it never aborts the run.
         try {
-            $bytes = (Get-Item -LiteralPath $Target -Force -ErrorAction Stop).Length
-            if ($bytes -gt 0) { $sha = (Get-FileHash -LiteralPath $Target -Algorithm SHA256 -ErrorAction Stop).Hash.ToLower() }
+            $bytes = (New-Object System.IO.FileInfo((ConvertTo-LongPath $Target))).Length
+            if ($bytes -gt 0) { $sha = Get-FileDigest $Target }
         }
         catch {
             if ($status -eq 'ok') { $status = 'degraded'; $message = "hash failed: $($_.Exception.Message)" }
@@ -373,7 +422,7 @@ function Invoke-Step {
 
     Write-Manifest -Action $Action -Command $Command -Target $Target -Category $Category `
         -ExitCode $exit -Bytes $bytes -Sha256 $sha -DurationMs ([int]$sw.ElapsedMilliseconds) `
-        -Status $status -Message $message
+        -Status $status -Message $message -StartUtc $startUtc -SourceTimes $times
     if ($status -ne 'ok') { Write-Log "  $Action -> $status$(if($message){": $message"})" 'WARN' }
 }
 
@@ -401,6 +450,11 @@ function Test-BuiltinTool {
 function Write-Unreadable {
     param([string]$Path, [string]$Reason)
     $status = if ($script:IsElevated) { 'error' } else { 'degraded' }
+    # Say where it is on the volume, not where the shadow copy happens to be mounted.
+    foreach ($d in @($script:Snapshots.Keys)) {
+        $mount = $script:Snapshots[$d].Root.TrimEnd('\')
+        if ($Path.StartsWith($mount, [StringComparison]::OrdinalIgnoreCase)) { $Path = "${d}:" + $Path.Substring($mount.Length) }
+    }
     Write-Manifest -Action 'source_unreadable' -Command "read $Path" -Target $null -Category 'disk' `
         -ExitCode $null -Bytes 0 -Sha256 $null -DurationMs 0 -Status $status -Message $Reason
     Write-Log "  cannot read $Path : $Reason" 'WARN'
@@ -408,54 +462,77 @@ function Write-Unreadable {
 
 function Test-SourceFile {
     param([string]$Path)
-    try { return -not ([System.IO.File]::GetAttributes($Path) -band [System.IO.FileAttributes]::Directory) }
+    try { return -not ([System.IO.File]::GetAttributes((ConvertTo-LongPath $Path)) -band [System.IO.FileAttributes]::Directory) }
     catch [System.IO.FileNotFoundException] { return $false }
     catch [System.IO.DirectoryNotFoundException] { return $false }
-    catch { Write-Unreadable -Path $Path -Reason $_.Exception.InnerException.Message; return $false }
+    catch { Write-Unreadable -Path $Path -Reason $_.Exception.GetBaseException().Message; return $false }
 }
 
 # Every file under a directory. The walk is done one directory at a time because the
 # built-in recursive enumeration throws at the first one it cannot open and discards the
 # rest. Junctions are not followed: they lead out of the tree (or out of the snapshot).
 function Get-TreeFiles {
-    param([string]$Root, [string]$Pattern = '*')
-    if (-not [System.IO.Directory]::Exists($Root)) { return }
+    param([string]$Root, [string[]]$Pattern = '*')
+    $Root = $Root.TrimEnd('\')
+    $long = ConvertTo-LongPath $Root
+    if (-not [System.IO.Directory]::Exists($long)) { return }
     $pending = New-Object 'System.Collections.Generic.Stack[string]'
-    $pending.Push($Root)
+    $pending.Push($long)
     while ($pending.Count -gt 0) {
         $dir = $pending.Pop()
         $files = @(); $subdirs = @()
         try {
-            $files = [System.IO.Directory]::GetFiles($dir, $Pattern)
+            $files = foreach ($p in $Pattern) { [System.IO.Directory]::GetFiles($dir, $p) }
             $subdirs = [System.IO.Directory]::GetDirectories($dir)
         }
-        catch { Write-Unreadable -Path $dir -Reason $_.Exception.InnerException.Message }
+        catch { Write-Unreadable -Path ($Root + $dir.Substring($long.Length)) -Reason $_.Exception.GetBaseException().Message }
         foreach ($sub in $subdirs) {
             $isLink = $false
             try { $isLink = [bool]([System.IO.File]::GetAttributes($sub) -band [System.IO.FileAttributes]::ReparsePoint) } catch { }
             if ($isLink) {
-                Write-Manifest -Action 'link_not_followed' -Command "enumerate $sub" -Target $null -Category 'disk' `
+                Write-Manifest -Action 'link_not_followed' -Command "enumerate $($Root + $sub.Substring($long.Length))" -Target $null -Category 'disk' `
                     -ExitCode $null -Bytes 0 -Sha256 $null -DurationMs 0 -Status 'skipped' -Message 'junction or symbolic link'
             }
             else { $pending.Push($sub) }
         }
-        $files
+        foreach ($f in $files) { $Root + $f.Substring($long.Length) }
     }
 }
 
 function Copy-SourceFile {
     param([string]$Source, [string]$Target)
-    Assert-FreeSpace -Bytes (New-Object System.IO.FileInfo($Source)).Length
-    [System.IO.File]::Copy($Source, $Target, $true)
+    $from = ConvertTo-LongPath $Source
+    Assert-FreeSpace -Bytes (New-Object System.IO.FileInfo($from)).Length
+    [System.IO.File]::Copy($from, (ConvertTo-LongPath $Target), $true)
 }
 
-# Files on C: that another process holds open exclusively. They are put aside and taken
-# from the shadow copy, where nothing is locked.
-$script:LockedFiles = New-Object 'System.Collections.Generic.List[string]'
+# --- Where the files of a volume are read from --------------------------------------
+# While a volume has an entry here, everything asked of it comes out of that shadow copy:
+# nothing is locked in there, and every file is from the same instant, so a database
+# matches its log and a hive its transactions. Callers always name the live path.
+$script:Snapshots = @{}            # drive letter -> @{ Root; Link; Cim }
+
+function Resolve-Source {
+    param([string]$Path)
+    $snap = $script:Snapshots[$Path.Substring(0, 1).ToUpper()]
+    if ($snap) { return $snap.Root.TrimEnd('\') + $Path.Substring(2) }
+    return $Path
+}
+
+# C:\x -> <collection>\C\x
+function Get-CollectionPath {
+    param([string]$Path)
+    return Join-Path $outRoot ($Path.Substring(0, 1).ToUpper() + $Path.Substring(2))
+}
+
+function Test-Collected {
+    param([string]$Path)
+    return [System.IO.File]::Exists((ConvertTo-LongPath (Get-CollectionPath $Path)))
+}
 
 function Test-Locked {
     param([string]$Path)
-    try { [System.IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete').Dispose(); return $false }
+    try { [System.IO.File]::Open((ConvertTo-LongPath $Path), 'Open', 'Read', 'ReadWrite, Delete').Dispose(); return $false }
     catch {
         # ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION. Anything else is left to the copy
         # itself, which records the reason.
@@ -463,43 +540,102 @@ function Test-Locked {
     }
 }
 
-# Copy one source file into the C\ tree, preserving its path (C:\x -> <root>\C\x).
+# Collect one file, named by its live path. What is already there is never overwritten.
 function Add-DiskFile {
-    param([Parameter(Mandatory)][string]$Source, [string]$Action = 'file_copy')
+    param([Parameter(Mandatory)][string]$Source)
     if ($Source -notmatch '^[A-Za-z]:\\') { return }
-    if (-not (Test-SourceFile $Source)) { return }
-    if ($script:IsElevated -and $Source -match '^[Cc]:' -and (Test-Locked $Source)) {
-        $script:LockedFiles.Add($Source.Substring(3)); return
+    $real = Resolve-Source $Source
+    if ((Test-Collected $Source) -or -not (Test-SourceFile $real)) { return }
+    $target = Get-CollectionPath $Source
+    if ($real -ne $Source) {
+        Invoke-Step -Action 'vss_copy' -Category 'disk' -Command "vss copy `"$Source`"" -Target $target -Source $real `
+            -Script { Copy-SourceFile -Source $real -Target $target }
     }
-    $drive = $Source.Substring(0, 1).ToUpper()
-    $target = Join-Path $outRoot ($drive + $Source.Substring(2))
-    Invoke-Step -Action $Action -Category 'disk' -Command ("copy `"$Source`"") -Target $target `
-        -Script { Copy-SourceFile -Source $Source -Target $target }
+    elseif ($script:IsElevated -and (Test-Locked $Source)) {
+        # No snapshot of our own, but esentutl can make one for a single file.
+        Invoke-Step -Action 'esentutl_copy' -Category 'disk' -Command "esentutl /y /vss `"$Source`"" -Target $target -Source $Source `
+            -Script { Invoke-Native -Exe 'esentutl.exe' -Arguments '/y', '/vss', $Source, '/d', $target -TimeoutSec 900 }
+    }
+    else {
+        Invoke-Step -Action 'file_copy' -Category 'disk' -Command "copy `"$Source`"" -Target $target -Source $Source `
+            -Script { Copy-SourceFile -Source $Source -Target $target }
+    }
 }
 
-# Copy every file under a directory tree into the C\ tree. A filter keeps the collection
-# to the artifact itself where the surrounding tree is large (deleted-file indexes, logs).
+# Collect every file under a directory tree. A filter keeps the collection to the artifact
+# itself where the surrounding tree is large (deleted-file indexes, browser caches).
 function Add-DiskTree {
-    param([Parameter(Mandatory)][string]$Root, [string]$Filter = '*')
-    foreach ($file in (Get-TreeFiles -Root $Root -Pattern $Filter)) { Add-DiskFile -Source $file }
+    param([Parameter(Mandatory)][string]$Root, [string[]]$Filter = '*')
+    if ($Root -notmatch '^[A-Za-z]:\\') { return }
+    $real = Resolve-Source $Root
+    foreach ($file in (Get-TreeFiles -Root $real -Pattern $Filter)) { Add-DiskFile -Source ($Root + $file.Substring($real.Length)) }
 }
 
-# --- Locked-file acquisition (elevated only) ----------------------------------------
-# Primary: one Volume Shadow Copy of C:, read every locked file out of it.
-# Fallbacks: per-file 'esentutl /y /vss', then 'reg save HKU\<SID>' for loaded user hives.
+# A hive and its transaction logs, which only make sense together. One already saved by
+# reg.exe is complete and has none: logs of another moment would only confuse a parser.
+function Add-Hive {
+    param([Parameter(Mandatory)][string]$Path)
+    if (Test-Collected $Path) { return }
+    foreach ($ext in '', '.LOG1', '.LOG2') { Add-DiskFile -Source ($Path + $ext) }
+}
+
+# --- Volumes and profiles -----------------------------------------------------------
+$script:SystemLetter = $env:SystemDrive.Substring(0, 1).ToUpper()
+
+# Letters of the local NTFS volumes, the system one first. The one being written to is left
+# out unless it is the system's: normally it is the investigator's own disk.
+function Get-LocalVolumes {
+    $script:SystemLetter
+    $outLetter = $outRoot.Substring(0, 1).ToUpper()
+    foreach ($d in [System.IO.DriveInfo]::GetDrives()) {
+        $letter = $d.Name.Substring(0, 1).ToUpper()
+        if ($d.DriveType -ne 'Fixed' -or $letter -eq $script:SystemLetter) { continue }
+        $why = if ($letter -eq $outLetter) { 'the collection is being written to it' }
+        elseif (-not $d.IsReady) { 'not ready (locked by BitLocker, or not formatted)' }
+        elseif ($d.DriveFormat -ne 'NTFS') { "its file system is $($d.DriveFormat), not NTFS" }
+        if (-not $why) { $letter; continue }
+        Write-Manifest -Action 'volume_skipped' -Command "volume ${letter}:" -Target $null -Category 'disk' `
+            -ExitCode $null -Bytes 0 -Sha256 $null -DurationMs 0 -Status 'skipped' -Message $why
+        Write-Log "  volume ${letter}: skipped - $why"
+    }
+}
+
+# Profile folders, from the registry and from disk: the registry knows the ones that were
+# moved to another place, the disk the ones whose account was deleted.
+function Get-UserProfiles {
+    $key = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
+    $found = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $folders = @("$env:SystemDrive\Users")
+    try { $folders += (Get-ItemProperty -LiteralPath $key -ErrorAction Stop).ProfilesDirectory } catch { }
+    foreach ($k in @(Get-ChildItem -LiteralPath $key -ErrorAction SilentlyContinue)) {
+        $dir = [Environment]::ExpandEnvironmentVariables([string]$k.GetValue('ProfileImagePath')).TrimEnd('\')
+        if ($dir -match '^[A-Za-z]:\\' -and $found.Add($dir)) { $dir }
+    }
+    foreach ($f in ($folders | Where-Object { $_ } | Select-Object -Unique)) {
+        # 'All Users' and 'Default User' are links to folders collected under their own name.
+        foreach ($d in @(Get-ChildItem -LiteralPath $f -Directory -Force -ErrorAction SilentlyContinue)) {
+            if (-not ($d.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and $found.Add($d.FullName)) { $d.FullName }
+        }
+    }
+}
+
+# --- The collection's own shadow copy (elevated only) -------------------------------
+# Without one: 'reg save' for the loaded hives, wevtutil for the event logs and
+# 'esentutl /y /vss' for each other file that turns out to be locked.
 $script:VssDiag = ''
 
-# Create a ClientAccessible shadow copy of C: and expose it as a usable path.
+# Create a ClientAccessible shadow copy of a volume and expose it as a usable path.
 # CIM is used deliberately: Get-WmiObject does not exist in PowerShell 7, so the WMI
 # variant silently failed there. Returns @{ Root; Link; Cim } or $null, reason in $script:VssDiag.
 function New-ShadowSnapshot {
+    param([string]$Letter)
     $script:VssDiag = ''
     try {
         $svc = Get-Service VSS -ErrorAction SilentlyContinue
         if ($svc -and $svc.Status -ne 'Running') { try { Start-Service VSS -ErrorAction Stop } catch { } }
 
         $r = Invoke-CimMethod -ClassName Win32_ShadowCopy -MethodName Create `
-            -Arguments @{ Volume = 'C:\'; Context = 'ClientAccessible' } -ErrorAction Stop
+            -Arguments @{ Volume = "${Letter}:\"; Context = 'ClientAccessible' } -ErrorAction Stop
         if ($null -eq $r) { $script:VssDiag = 'Create returned nothing'; return $null }
         if ($r.ReturnValue -ne 0) {
             $script:VssDiag = "Win32_ShadowCopy.Create ReturnValue=$($r.ReturnValue)"
@@ -529,53 +665,6 @@ function Remove-ShadowSnapshot {
     if (-not $Snap) { return }
     Dismount-ShadowDevice $Snap.Link
     try { if ($Snap.Cim) { Remove-CimInstance -InputObject $Snap.Cim -ErrorAction SilentlyContinue } } catch { }
-}
-
-# .NET file APIs throughout, so both the symlink and the raw device path work.
-function Copy-ShadowPath {
-    param([string]$Src, [string]$Rel)
-    $target = Join-Path $outRoot (Join-Path 'C' $Rel)
-    Invoke-Step -Action 'vss_copy' -Category 'disk' -Command "vss copy C:\$Rel" -Target $target `
-        -Script { Copy-SourceFile -Source $Src -Target $target }
-}
-
-function Add-ShadowFile {
-    param($Snap, [string]$Rel)
-    $src = $Snap.Root.TrimEnd('\') + '\' + $Rel
-    if (-not (Test-SourceFile $src)) { return }
-    # Never overwrite something already collected (e.g. a hive saved by reg save).
-    if (Test-Path -LiteralPath (Join-Path $outRoot (Join-Path 'C' $Rel)) -ErrorAction SilentlyContinue) { return }
-    Copy-ShadowPath -Src $src -Rel $Rel
-}
-
-function Add-ShadowTree {
-    param($Snap, [string]$RelRoot, [string]$Pattern = '*')
-    $base = $Snap.Root.TrimEnd('\')
-    foreach ($src in (Get-TreeFiles -Root ($base + '\' + $RelRoot) -Pattern $Pattern)) {
-        Copy-ShadowPath -Src $src -Rel $src.Substring($base.Length + 1)
-    }
-}
-
-# Per-file native VSS copy - independent of the snapshot/symlink path above.
-function Copy-LockedEsentutl {
-    param([string]$Rel)
-    $src = 'C:\' + $Rel
-    if (-not (Test-SourceFile $src)) { return }
-    $target = Join-Path $outRoot (Join-Path 'C' $Rel)
-    Invoke-Step -Action 'esentutl_copy' -Category 'disk' -Command "esentutl /y /vss `"$src`" /d `"$target`"" `
-        -Target $target -Script { Invoke-Native -Exe 'esentutl.exe' -Arguments '/y', '/vss', $src, '/d', $target -TimeoutSec 900 }
-}
-
-# The files put aside by Add-DiskFile, from the snapshot or, without one, by esentutl.
-function Add-LockedFiles {
-    param($Snap)
-    foreach ($rel in $script:LockedFiles) {
-        if ($Snap) { Add-ShadowFile $Snap $rel } else { Copy-LockedEsentutl $rel }
-        if (-not (Test-Path -LiteralPath (Join-Path $outRoot (Join-Path 'C' $rel)) -ErrorAction SilentlyContinue)) {
-            Write-Unreadable -Path "C:\$rel" -Reason 'held open by another process and not obtained from a shadow copy'
-        }
-    }
-    $script:LockedFiles.Clear()
 }
 
 # --- Raw NTFS metafile extraction ($MFT, $LogFile) ----------------------------------
@@ -614,7 +703,9 @@ function Open-NtfsVolume {
         $fs.Dispose(); throw "$Path is not an NTFS volume"
     }
     $bps = [BitConverter]::ToUInt16($boot, 0x0B)
+    # Over 64 KB per cluster the byte is an exponent: 0xF8 is 2^8 sectors.
     $spc = [int]$boot[0x0D]
+    if ($spc -gt 128) { $spc = [int][math]::Pow(2, 256 - $spc) }
     # Clusters per MFT record is a signed byte; reinterpret the bits rather than casting
     # (PowerShell converts the value, so [sbyte]246 throws instead of yielding -10).
     $cpr = [int]$boot[0x40]
@@ -624,42 +715,49 @@ function Open-NtfsVolume {
         Stream = $fs; BytesPerSector = $bps; SectorsPerCluster = $spc
         ClusterSize = ($bps * $spc); RecordSize = $recSize
         MftOffset = ([BitConverter]::ToInt64($boot, 0x30) * $bps * $spc)
+        MftRuns = @()       # where the $MFT itself is, once known
     }
 }
 
-# Each sector of a record has its last two bytes stashed in the update sequence array.
+# Every 512-byte stride of a record ends in a check value, with the bytes it displaced
+# kept in the update sequence array. One that does not match was being written while read.
 function Invoke-NtfsFixup {
-    param([byte[]]$Record, [int]$SectorSize)
+    param([byte[]]$Record)
     $usaOff = [BitConverter]::ToUInt16($Record, 4)
     $usaCnt = [BitConverter]::ToUInt16($Record, 6)
+    if ($usaCnt -lt 2 -or $usaOff + (2 * $usaCnt) -gt $Record.Length) { throw 'damaged MFT record: bad update sequence array' }
+    $stride = [int]($Record.Length / ($usaCnt - 1))
     for ($i = 1; $i -lt $usaCnt; $i++) {
-        $end = ($i * $SectorSize) - 2
+        $end = ($i * $stride) - 2
         $src = $usaOff + ($i * 2)
-        if ($end + 1 -lt $Record.Length -and $src + 1 -lt $Record.Length) {
-            $Record[$end] = $Record[$src]; $Record[$end + 1] = $Record[$src + 1]
+        if ($Record[$end] -ne $Record[$usaOff] -or $Record[$end + 1] -ne $Record[$usaOff + 1]) {
+            throw "torn or damaged MFT record: check value mismatch in sector $i"
         }
+        $Record[$end] = $Record[$src]; $Record[$end + 1] = $Record[$src + 1]
     }
     return $Record
 }
 
-# Decode the $DATA attribute's run list: each run is a relative cluster offset + length.
+# Decode the run list of a non-resident attribute, by default $DATA: each run is a relative
+# cluster offset + length. A fragmented one is split over several records, each piece
+# starting at its own virtual cluster; only the first carries the real size.
 function Get-NtfsDataRuns {
-    param([byte[]]$Record, [string]$StreamName = '')
+    param([byte[]]$Record, [string]$StreamName = '', [uint32]$Type = 0x80, [long]$StartVcn = 0)
     $pos = [BitConverter]::ToUInt16($Record, 0x14)
     while ($pos -ge 0 -and $pos -lt $Record.Length - 8) {
-        $type = [BitConverter]::ToUInt32($Record, $pos)
+        $found = [BitConverter]::ToUInt32($Record, $pos)
         # [uint32]::MaxValue, not 0xFFFFFFFF: PowerShell reads that literal as Int32 -1,
         # which never matches the UInt32 and would run the scan past the attribute list.
-        if ($type -eq [uint32]::MaxValue) { break }
+        if ($found -eq [uint32]::MaxValue) { break }
         $len = [int][BitConverter]::ToUInt32($Record, $pos + 4)
         if ($len -le 0) { break }
-        if ($type -eq 0x80) {
+        if ($found -eq $Type) {
             $nameLen = [int]$Record[$pos + 9]
             $name = ''
             if ($nameLen -gt 0) {
                 $name = [System.Text.Encoding]::Unicode.GetString($Record, $pos + [BitConverter]::ToUInt16($Record, $pos + 10), $nameLen * 2)
             }
-            if ($name -eq $StreamName -and $Record[$pos + 8] -eq 1) {
+            if ($name -eq $StreamName -and $Record[$pos + 8] -eq 1 -and [BitConverter]::ToInt64($Record, $pos + 0x10) -eq $StartVcn) {
                 $p = $pos + [BitConverter]::ToUInt16($Record, $pos + 0x20)
                 $runs = @(); $lcn = 0L
                 while ($p -lt $Record.Length -and $Record[$p] -ne 0) {
@@ -690,13 +788,104 @@ function Get-NtfsDataRuns {
     return $null
 }
 
+# Read one MFT record. The $MFT is itself a file in pieces, so once its runs are known a
+# record is located through them; until then it can only be in the first piece.
+function Read-MftRecord {
+    param($Vol, [long]$Number)
+    $offset = $Vol.MftOffset + ($Number * $Vol.RecordSize)
+    if ($Vol.MftRuns.Count -gt 0) {
+        $offset = -1L
+        $inside = $Number * $Vol.RecordSize
+        foreach ($run in $Vol.MftRuns) {
+            $size = [long]$run.Clusters * $Vol.ClusterSize
+            if ($inside -lt $size) { $offset = ([long]$run.Lcn * $Vol.ClusterSize) + $inside; break }
+            $inside -= $size
+        }
+        if ($offset -lt 0) { throw "MFT record $Number lies outside the known part of the MFT" }
+    }
+    # On a live volume a record can be caught half written; a moment later it is whole.
+    for ($try = 1; ; $try++) {
+        $rec = Read-RawBytes -Vol $Vol -Offset $offset -Count $Vol.RecordSize
+        if ([System.Text.Encoding]::ASCII.GetString($rec, 0, 4) -ne 'FILE') { throw "MFT record $Number is not a FILE record" }
+        try { return , (Invoke-NtfsFixup -Record $rec) }
+        catch { if ($try -ge 3) { throw }; Start-Sleep -Milliseconds 50 }
+    }
+}
+
+# Read the clusters of a run list into memory. Only for small things: attribute lists.
+function Read-NtfsRuns {
+    param($Vol, $Data)
+    if ($Data.RealSize -gt 16MB) { throw "attribute list of $($Data.RealSize) bytes" }
+    $out = New-Object System.IO.MemoryStream
+    foreach ($run in $Data.Runs) {
+        $bytes = Read-RawBytes -Vol $Vol -Offset ([long]$run.Lcn * $Vol.ClusterSize) -Count ([int]($run.Clusters * $Vol.ClusterSize))
+        $out.Write($bytes, 0, $bytes.Length)
+    }
+    $out.SetLength($Data.RealSize)
+    return , $out.ToArray()
+}
+
+# The $ATTRIBUTE_LIST of a record, or $null: it exists when the attributes did not fit in
+# one record, and says in which other record each piece is.
+function Get-NtfsAttributeList {
+    param($Vol, [byte[]]$Record)
+    $pos = [BitConverter]::ToUInt16($Record, 0x14)
+    while ($pos -lt $Record.Length - 8) {
+        $type = [BitConverter]::ToUInt32($Record, $pos)
+        $len = [int][BitConverter]::ToUInt32($Record, $pos + 4)
+        if ($type -eq [uint32]::MaxValue -or $len -le 0) { return $null }
+        if ($type -eq 0x20) {
+            if ($Record[$pos + 8] -eq 1) { return , (Read-NtfsRuns -Vol $Vol -Data (Get-NtfsDataRuns -Record $Record -Type 0x20)) }
+            $size = [int][BitConverter]::ToUInt32($Record, $pos + 0x10)
+            $list = New-Object byte[] $size
+            [Array]::Copy($Record, $pos + [BitConverter]::ToUInt16($Record, $pos + 0x14), $list, 0, $size)
+            return , $list
+        }
+        $pos += $len
+    }
+    return $null
+}
+
+# All the runs of a data stream, wherever its pieces are.
+function Get-NtfsStream {
+    param($Vol, [long]$RecordNumber, [string]$StreamName)
+    $rec = Read-MftRecord -Vol $Vol -Number $RecordNumber
+    $list = Get-NtfsAttributeList -Vol $Vol -Record $rec
+    if ($null -eq $list) {
+        $data = Get-NtfsDataRuns -Record $rec -StreamName $StreamName
+        if ($data -and $RecordNumber -eq 0 -and -not $StreamName) { $Vol.MftRuns = @($data.Runs) }
+        return $data
+    }
+    $pieces = @()
+    $pos = 0
+    while ($pos + 0x1A -le $list.Length) {
+        $len = [int][BitConverter]::ToUInt16($list, $pos + 4)
+        if ($len -lt 0x1A) { break }
+        $name = [System.Text.Encoding]::Unicode.GetString($list, $pos + $list[$pos + 7], 2 * $list[$pos + 6])
+        if ([BitConverter]::ToUInt32($list, $pos) -eq 0x80 -and $name -eq $StreamName) {
+            # The low 48 bits are the record number; the rest counts its reuses.
+            $pieces += , @{ Vcn = [BitConverter]::ToInt64($list, $pos + 8); Record = ([BitConverter]::ToInt64($list, $pos + 0x10) -band 0xFFFFFFFFFFFFL) }
+        }
+        $pos += $len
+    }
+    $runs = @(); $size = $null
+    foreach ($piece in ($pieces | Sort-Object { $_.Vcn })) {
+        $from = if ($piece.Record -eq $RecordNumber) { $rec } else { Read-MftRecord -Vol $Vol -Number $piece.Record }
+        $data = Get-NtfsDataRuns -Record $from -StreamName $StreamName -StartVcn $piece.Vcn
+        if (-not $data) { throw "record $($piece.Record) does not hold the piece at cluster $($piece.Vcn) the attribute list places there" }
+        $runs += $data.Runs
+        if ($null -eq $size) { $size = $data.RealSize }
+        # Each piece of the $MFT is what makes the next one reachable.
+        if ($RecordNumber -eq 0 -and -not $StreamName) { $Vol.MftRuns = @($runs) }
+    }
+    if ($null -eq $size) { return $null }
+    return @{ Runs = $runs; RealSize = $size }
+}
+
 # Write an NTFS metafile (by MFT record number) out to disk, following its data runs.
 function Export-NtfsMetafile {
-    param($Vol, [int]$RecordNumber, [string]$StreamName, [string]$Target)
-    $rec = Read-RawBytes -Vol $Vol -Offset ($Vol.MftOffset + ([long]$RecordNumber * $Vol.RecordSize)) -Count $Vol.RecordSize
-    if ([System.Text.Encoding]::ASCII.GetString($rec, 0, 4) -ne 'FILE') { throw "MFT record $RecordNumber is not a FILE record" }
-    $rec = Invoke-NtfsFixup -Record $rec -SectorSize $Vol.BytesPerSector
-    $data = Get-NtfsDataRuns -Record $rec -StreamName $StreamName
+    param($Vol, [long]$RecordNumber, [string]$StreamName, [string]$Target)
+    $data = Get-NtfsStream -Vol $Vol -RecordNumber $RecordNumber -StreamName $StreamName
     if (-not $data) { throw "no non-resident data stream '$StreamName' in record $RecordNumber" }
 
     # Every bound below is [long]: the $MFT runs to several GB, and mixing an Int32
@@ -738,34 +927,33 @@ function Export-NtfsMetafile {
         }
     }
     finally { $out.Dispose() }
-    # The base record holds every run only for unfragmented metafiles; anything else
-    # spills into extension records, and a silently short file must not pass as complete.
+    # A silently short file must not pass as complete.
     if ($left -gt 0) {
-        throw ("incomplete: data runs cover {0} of {1} bytes (file too fragmented for the base record)" -f ($data.RealSize - $left), $data.RealSize)
+        throw ("incomplete: data runs cover {0} of {1} bytes (some of its pieces are missing)" -f ($data.RealSize - $left), $data.RealSize)
     }
 }
 
 function Collect-RawNtfs {
     # Reading from the shadow copy keeps the metafiles consistent with the hives taken
     # from the same snapshot, and nothing moves underneath a multi-GB read.
-    param([string]$Device)
+    param([string]$Letter, [string]$Device)
     $vol = $null; $from = $null; $why = 'no source'
-    foreach ($path in @($Device, '\\.\C:')) {
+    foreach ($path in @($Device, "\\.\${Letter}:")) {
         if (-not $path) { continue }
         try { $vol = Open-NtfsVolume -Path $path; $from = $path; break }
         catch { $why = $_.Exception.Message }
     }
     if (-not $vol) {
-        Write-Manifest -Action 'ntfs_raw' -Command 'open raw volume' -Target $null -Category 'disk' `
+        Write-Manifest -Action 'ntfs_raw' -Command "open raw volume ${Letter}:" -Target $null -Category 'disk' `
             -ExitCode $null -Bytes 0 -Sha256 $null -DurationMs 0 -Status 'degraded' -Message $why
-        Write-Log "  raw NTFS unavailable: $why" 'WARN'
+        Write-Log "  raw NTFS unavailable on ${Letter}: - $why" 'WARN'
         return
     }
     try {
-        Write-Log ("  source {0}: {1}-byte clusters, {2}-byte MFT records" -f $from, $vol.ClusterSize, $vol.RecordSize)
+        Write-Log ("  $Letter from {0}: {1}-byte clusters, {2}-byte MFT records" -f $from, $vol.ClusterSize, $vol.RecordSize)
         foreach ($m in @(@{ N = 0; F = '$MFT' }, @{ N = 2; F = '$LogFile' })) {
-            $target = Join-Path $outRoot ('C\' + $m.F)
-            Invoke-Step -Action 'ntfs_raw' -Category 'disk' -Command ("raw read {0} (MFT record {1})" -f $m.F, $m.N) `
+            $target = Get-CollectionPath "${Letter}:\$($m.F)"
+            Invoke-Step -Action 'ntfs_raw' -Category 'disk' -Command ("raw read {0}:\{1} (MFT record {2})" -f $Letter, $m.F, $m.N) `
                 -Target $target -Script { Export-NtfsMetafile -Vol $vol -RecordNumber $m.N -StreamName '' -Target $target }
         }
     }
@@ -779,7 +967,7 @@ function Collect-RawNtfs {
 
 function Get-ExistingShadowCopies {
     try {
-        $vol = Get-CimInstance Win32_Volume -Filter "DriveLetter='C:'" -ErrorAction Stop
+        $vol = Get-CimInstance Win32_Volume -Filter "DriveLetter='$env:SystemDrive'" -ErrorAction Stop
         if (-not $vol) { return @() }
         return @(Get-CimInstance Win32_ShadowCopy -ErrorAction Stop |
             Where-Object { $_.VolumeName -eq $vol.DeviceID } | Sort-Object InstallDate)
@@ -817,7 +1005,7 @@ function Get-ShadowDirs {
     param([string]$Dir)
     if (-not [System.IO.Directory]::Exists($Dir)) { return @() }
     try { return @([System.IO.Directory]::GetDirectories($Dir)) }
-    catch { Write-Unreadable -Path $Dir -Reason $_.Exception.InnerException.Message; return @() }
+    catch { Write-Unreadable -Path $Dir -Reason $_.Exception.GetBaseException().Message; return @() }
 }
 
 # Copy out of a shadow copy into a VSS<N>\ folder (mirrors the volume root, KAPE-style).
@@ -848,7 +1036,7 @@ function Collect-ShadowHistory {
         Write-Manifest -Action 'vss_history' -Command 'enumerate Win32_ShadowCopy' -Target $null -Category 'disk' `
             -ExitCode $null -Bytes 0 -Sha256 $null -DurationMs 0 -Status 'skipped' `
             -Message 'no existing shadow copies on this volume (System Protection may be off)'
-        Write-Log '  no existing shadow copies found on C:' 'WARN'
+        Write-Log '  no existing shadow copies found' 'WARN'
         return
     }
     Write-Log "  $($shadows.Count) existing shadow copy(ies) found - collecting historical artifacts"
@@ -870,7 +1058,7 @@ function Collect-ShadowHistory {
             }
             # Execution artifacts
             foreach ($ext in '', '.LOG1', '.LOG2') { Add-VssFile $root $prefix "Windows\AppCompat\Programs\Amcache.hve$ext" }
-            Add-VssFile $root $prefix 'Windows\System32\sru\SRUDB.dat'
+            Add-VssTree $root $prefix 'Windows\System32\sru'
             # Event logs (historical - recovers entries cleared from the live logs)
             Add-VssTree $root $prefix 'Windows\System32\winevt\Logs' '*.evtx'
             # Per-user hives
@@ -889,234 +1077,198 @@ function Collect-ShadowHistory {
 # Loaded user hives can be saved with no VSS at all.
 function Save-LoadedUserHives {
     Get-CimInstance Win32_UserProfile -ErrorAction SilentlyContinue |
-        Where-Object { -not $_.Special -and $_.LocalPath -like 'C:\Users\*' } | ForEach-Object {
+        Where-Object { -not $_.Special -and $_.LocalPath -match '^[A-Za-z]:\\' } | ForEach-Object {
             $sid = $_.SID
-            $name = Split-Path -Leaf $_.LocalPath
-            $t1 = Join-Path $outRoot "C\Users\$name\NTUSER.DAT"
+            $t1 = Get-CollectionPath "$($_.LocalPath)\NTUSER.DAT"
             Invoke-Step -Action 'registry_save' -Category 'disk' -Command "reg save HKU\$sid" -Target $t1 `
                 -Script { Invoke-Native -Exe 'reg.exe' -Arguments 'save', "HKU\$sid", $t1, '/y' }
-            $t2 = Join-Path $outRoot "C\Users\$name\AppData\Local\Microsoft\Windows\UsrClass.dat"
+            $t2 = Get-CollectionPath "$($_.LocalPath)\AppData\Local\Microsoft\Windows\UsrClass.dat"
             Invoke-Step -Action 'registry_save' -Category 'disk' -Command "reg save HKU\${sid}_Classes" -Target $t2 `
                 -Script { Invoke-Native -Exe 'reg.exe' -Arguments 'save', "HKU\${sid}_Classes", $t2, '/y' }
         }
 }
 
+function Save-SystemHives {
+    $missing = @('SYSTEM', 'HKLM\SYSTEM'), @('SOFTWARE', 'HKLM\SOFTWARE'), @('SAM', 'HKLM\SAM'), @('SECURITY', 'HKLM\SECURITY'), @('DEFAULT', 'HKU\.DEFAULT') |
+        Where-Object { -not (Test-Collected "$env:SystemRoot\System32\config\$($_[0])") }
+    if (-not $missing) { return }
+    if (-not (Test-BuiltinTool -Exe 'reg.exe' -ProbeArgs @('query', 'HKLM', '/ve') -Purpose 'registry hives cannot be saved')) { return }
+    foreach ($h in $missing) {
+        $target = Get-CollectionPath "$env:SystemRoot\System32\config\$($h[0])"
+        Invoke-Step -Action 'registry_save' -Category 'disk' -Command "reg save $($h[1])" -Target $target `
+            -Script { Invoke-Native -Exe 'reg.exe' -Arguments 'save', $h[1], $target, '/y' }
+    }
+}
+
+# Without a shadow copy the event log service holds every log open. wevtutil exports by
+# channel name, which is the file name with '/' written as '%4'; archived logs have no
+# channel (15007) but are not locked either, so those are copied.
+function Export-EventLogs {
+    param([string]$LogDir)
+    $usable = Test-BuiltinTool -Exe 'wevtutil.exe' -ProbeArgs @('gl', 'Application') -Purpose 'event logs will be copied instead of exported'
+    foreach ($path in (Get-TreeFiles -Root $LogDir -Pattern '*.evtx')) {
+        if ($usable) {
+            $channel = [System.IO.Path]::GetFileNameWithoutExtension($path) -replace '%4', '/'
+            $target = Get-CollectionPath $path
+            Invoke-Step -Action 'eventlog_export' -Category 'disk' -BenignExitCodes 15007 -Source $path `
+                -Command "wevtutil epl `"$channel`"" -Target $target `
+                -Script { Invoke-Native -Exe 'wevtutil.exe' -Arguments 'epl', $channel, $target -TimeoutSec 900 }
+        }
+        Add-DiskFile -Source $path
+    }
+}
+
 function Collect-Disk {
-    Write-Log "Collecting disk artifacts (C\ volume layout) [profile=$Profile]"
-    $sys32 = Join-Path $outRoot 'C\Windows\System32'
+    Write-Log "Collecting disk artifacts [profile=$Profile]"
+    $profiles = @(Get-UserProfiles)
+    $volumes = @(Get-LocalVolumes)
 
-    # Registry hives (locked -> reg save reads them live; the shadow copy covers us if
-    # reg.exe is blocked, so there is no point attempting it four times in that case)
-    $regUsable = Test-BuiltinTool -Exe 'reg.exe' -ProbeArgs @('query', 'HKLM', '/ve') `
-        -Purpose 'registry hives will be taken from the shadow copy instead'
-    if ($regUsable) {
-        $hives = @{ 'SYSTEM' = 'HKLM\SYSTEM'; 'SOFTWARE' = 'HKLM\SOFTWARE'; 'SAM' = 'HKLM\SAM'; 'SECURITY' = 'HKLM\SECURITY' }
-        foreach ($h in $hives.GetEnumerator()) {
-            $target = Join-Path $sys32 ('config\{0}' -f $h.Key)
-            Invoke-Step -Action 'registry_save' -Category 'disk' `
-                -Command ("reg save {0} `"{1}`" /y" -f $h.Value, $target) -Target $target `
-                -Script { Invoke-Native -Exe 'reg.exe' -Arguments 'save', $h.Value, $target, '/y' }
-        }
-    }
-
-    # Event logs - EVERY channel present on the system, not a curated subset.
-    # Enumerating the .evtx files on disk (rather than 'wevtutil el') keeps us to the
-    # channels that actually have a log, and the filename maps back to the channel name
-    # ('%4' is the escaped '/'). wevtutil handles the live lock; archived or unregistered
-    # logs cannot be exported by channel name, so those fall back to a direct file copy.
-    $logDir = 'C:\Windows\System32\winevt\Logs'
-    if (Test-Path -LiteralPath $logDir -ErrorAction SilentlyContinue) {
-        $wevtUsable = Test-BuiltinTool -Exe 'wevtutil.exe' -ProbeArgs @('gl', 'Application') `
-            -Purpose 'event logs will be copied directly instead of exported'
-        foreach ($path in (Get-TreeFiles -Root $logDir -Pattern '*.evtx')) {
-            $file = New-Object System.IO.FileInfo($path)
-            $channel = $file.BaseName -replace '%4', '/'
-            $target = Join-Path $sys32 ('winevt\Logs\{0}' -f $file.Name)
-            # 15007 = channel not registered (archived log); the copy below picks those up.
-            if ($wevtUsable) {
-                Invoke-Step -Action 'eventlog_export' -Category 'disk' -BenignExitCodes 15007 `
-                    -Command ("wevtutil epl `"{0}`" `"{1}`"" -f $channel, $target) -Target $target `
-                    -Script { Invoke-Native -Exe 'wevtutil.exe' -Arguments 'epl', $channel, $target -TimeoutSec 900 }
-            }
-            if (-not (Test-Path -LiteralPath $target -ErrorAction SilentlyContinue)) {
-                # Only worth copying if the file is actually readable (archived/unregistered
-                # channels). If the export failed on permissions, a copy fails the same way.
-                $readable = $false
-                try {
-                    $fs = [System.IO.File]::Open($file.FullName, 'Open', 'Read', 'ReadWrite')
-                    $fs.Close(); $readable = $true
-                }
-                catch { }
-                if ($readable) { Add-DiskFile -Source $file.FullName -Action 'eventlog_copy' }
-                elseif ($script:IsElevated) { $script:LockedFiles.Add($file.FullName.Substring(3)) }
-                elseif (-not $wevtUsable) { Write-Unreadable -Path $file.FullName -Reason 'log is locked and wevtutil cannot run here' }
-            }
-        }
-    }
-
-    # Prefetch (readable copies; requires admin to enumerate)
-    Add-DiskTree -Root 'C:\Windows\Prefetch' -Filter '*.pf'
-
-    # Scheduled task definitions (persistence T1053)
-    Add-DiskTree -Root 'C:\Windows\System32\Tasks'
-    Add-DiskTree -Root 'C:\Windows\SysWOW64\Tasks'
-    Add-DiskTree -Root 'C:\Windows\Tasks' -Filter '*.job'   # legacy AT-style jobs
-
-    # Standalone config / execution artifacts
-    Add-DiskFile -Source 'C:\Windows\System32\drivers\etc\hosts'
-    Add-DiskFile -Source 'C:\Windows\AppCompat\pca\PcaAppLaunchDic.txt'   # Win11 plaintext execution log
-    Add-DiskFile -Source 'C:\Windows\AppCompat\pca\PcaGeneralDb0.txt'
-    Add-DiskFile -Source 'C:\Windows\appcompat\Programs\RecentFileCache.bcf'
-
-    # Device / removable-media history
-    Add-DiskTree -Root 'C:\Windows\INF' -Filter 'setupapi*.log'
-
-    # Deleted-file records: the $I index entries carry original path, size and delete
-    # time. The matching $R payloads are the deleted content itself and are not copied.
-    Add-DiskTree -Root 'C:\$Recycle.Bin' -Filter '$I*'
-
-    # Endpoint protection history and host firewall
-    Add-DiskTree -Root 'C:\ProgramData\Microsoft\Windows Defender\Support' -Filter 'MPLog-*'
-    Add-DiskTree -Root 'C:\ProgramData\Microsoft\Windows Defender\Scans\History\Service'
-    Add-DiskTree -Root 'C:\Windows\System32\LogFiles\Firewall'
-
-    # Registry backups. The background transfer queue lives next door but is held open
-    # by its service, so it is acquired from the shadow copy instead.
-    Add-DiskTree -Root 'C:\Windows\System32\config\RegBack'
-
-    # All-users startup
-    Add-DiskTree -Root 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup'
-
-    # Per-user artifacts (non-locked): Recent (LNK + Jump Lists), Startup, PowerShell
-    # console history, and the client-side cache of outbound RDP sessions.
-    Get-ChildItem 'C:\Users' -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object {
-        $u = $_.FullName
-        Add-DiskTree -Root (Join-Path $u 'AppData\Roaming\Microsoft\Windows\Recent')
-        Add-DiskTree -Root (Join-Path $u 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup')
-        Add-DiskFile -Source (Join-Path $u 'AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt')
-        Add-DiskTree -Root (Join-Path $u 'AppData\Local\Microsoft\Terminal Server Client\Cache')
-    }
-
-    # Server roles, when present - access logs and the user access / SUM database
-    if ($Profile -eq 'full') {
-        Add-DiskTree -Root 'C:\inetpub\logs\LogFiles'
-        Add-DiskTree -Root 'C:\Windows\System32\LogFiles\Sum'
-    }
-
-    # Windows Error Reporting (faulting-app paths; survives binary deletion) - larger, full only
-    if ($Profile -eq 'full') {
-        Add-DiskTree -Root 'C:\ProgramData\Microsoft\Windows\WER\ReportArchive'
-        Add-DiskTree -Root 'C:\ProgramData\Microsoft\Windows\WER\ReportQueue'
-    }
-    # --- Locked files via a single Volume Shadow Copy (Wave 2; elevated only) ---
-    if (-not $script:IsElevated) {
-        Write-Manifest -Action 'vss_snapshot' -Command 'n/a' -Target $null -Category 'disk' `
-            -ExitCode $null -Bytes 0 -Sha256 $null -DurationMs 0 -Status 'skipped' `
-            -Message 'locked-file acquisition (Amcache/SRUM/NTUSER/UsrClass/transaction logs/browser) requires elevation'
-        Write-Manifest -Action 'ntfs_raw' -Command 'n/a' -Target $null -Category 'disk' `
-            -ExitCode $null -Bytes 0 -Sha256 $null -DurationMs 0 -Status 'skipped' `
-            -Message 'raw NTFS access ($MFT / $LogFile) requires elevation'
-        Write-Log '  locked files and NTFS metafiles skipped - run elevated to acquire them' 'WARN'
-    }
-    else {
-        Write-Log 'Acquiring locked files via Volume Shadow Copy...'
-        $snap = New-ShadowSnapshot
-        if (-not $snap) {
-            Write-Manifest -Action 'vss_snapshot' -Command 'Win32_ShadowCopy.Create' -Target $null -Category 'disk' `
-                -ExitCode $null -Bytes 0 -Sha256 $null -DurationMs 0 -Status 'degraded' `
-                -Message "shadow copy unavailable: $script:VssDiag"
-            Write-Log "  VSS unavailable ($script:VssDiag) - falling back to esentutl / reg save" 'WARN'
-            # Fallback 1: per-file native VSS copy (manages its own snapshot internally).
-            foreach ($rel in @(
-                    'Windows\AppCompat\Programs\Amcache.hve',
-                    'Windows\System32\sru\SRUDB.dat',
-                    'Windows\System32\config\SYSTEM.LOG1', 'Windows\System32\config\SYSTEM.LOG2',
-                    'Windows\System32\config\SOFTWARE.LOG1', 'Windows\System32\config\SOFTWARE.LOG2',
-                    'Windows\System32\config\SAM.LOG1', 'Windows\System32\config\SECURITY.LOG1')) {
-                Copy-LockedEsentutl $rel
-            }
-            Add-LockedFiles
-            # Fallback 2: loaded user hives (NTUSER/UsrClass) need no VSS at all.
-            Save-LoadedUserHives
-            Write-Log 'Extracting NTFS metafiles ($MFT, $LogFile) by raw volume read...'
-            Collect-RawNtfs
-        }
-        else {
-            Write-Manifest -Action 'vss_snapshot' -Command 'Win32_ShadowCopy.Create' -Target $null -Category 'disk' `
-                -ExitCode 0 -Bytes 0 -Sha256 $null -DurationMs 0 -Status 'ok' -Message $script:VssDiag
-            try {
-                # Registry hives + their transaction logs. The hives are normally already
-                # present from reg save (and then skipped here); this is what saves the
-                # collection when reg.exe is blocked by security software.
-                foreach ($h in 'SYSTEM', 'SOFTWARE', 'SAM', 'SECURITY', 'DEFAULT') {
-                    Add-ShadowFile $snap "Windows\System32\config\$h"
-                    Add-ShadowFile $snap "Windows\System32\config\$h.LOG1"
-                    Add-ShadowFile $snap "Windows\System32\config\$h.LOG2"
-                }
-                # Execution artifacts (ESE / hive)
-                Add-ShadowFile $snap 'Windows\AppCompat\Programs\Amcache.hve'
-                Add-ShadowFile $snap 'Windows\AppCompat\Programs\Amcache.hve.LOG1'
-                Add-ShadowFile $snap 'Windows\AppCompat\Programs\Amcache.hve.LOG2'
-                Add-ShadowFile $snap 'Windows\System32\sru\SRUDB.dat'
-                Add-LockedFiles $snap
-                # Background transfer queue - held open by the BITS service
-                Add-ShadowTree $snap 'ProgramData\Microsoft\Network\Downloader' 'qmgr*.db'
-                # Per-user hives (UserAssist / MRU / Shellbags) + browser history
-                Get-ChildItem 'C:\Users' -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object {
-                    $rel = "Users\$($_.Name)"
-                    Add-ShadowFile $snap "$rel\NTUSER.DAT"
-                    Add-ShadowFile $snap "$rel\NTUSER.DAT.LOG1"
-                    Add-ShadowFile $snap "$rel\NTUSER.DAT.LOG2"
-                    Add-ShadowFile $snap "$rel\AppData\Local\Microsoft\Windows\UsrClass.dat"
-                    Add-ShadowFile $snap "$rel\AppData\Local\Microsoft\Windows\UsrClass.dat.LOG1"
-                    Add-ShadowFile $snap "$rel\AppData\Local\Microsoft\Windows\UsrClass.dat.LOG2"
-                    # Every browser profile, not just Default - a second profile is a
-                    # common way to keep activity out of the obvious place.
-                    Add-ShadowTree $snap "$rel\AppData\Local\Google\Chrome\User Data" 'History'
-                    Add-ShadowTree $snap "$rel\AppData\Local\Microsoft\Edge\User Data" 'History'
-                    Add-ShadowTree $snap "$rel\AppData\Roaming\Mozilla\Firefox\Profiles" 'places.sqlite'
-                    # Explorer/IE history store and the activity timeline
-                    Add-ShadowFile $snap "$rel\AppData\Local\Microsoft\Windows\WebCache\WebCacheV01.dat"
-                    Add-ShadowTree $snap "$rel\AppData\Local\ConnectedDevicesPlatform" 'ActivitiesCache.db'
-                }
-                # Larger stores, full profile only: the WMI repository (fileless
-                # persistence) and the search index, which retains metadata for files
-                # that no longer exist on disk.
-                if ($Profile -eq 'full') {
-                    Add-ShadowTree $snap 'Windows\System32\wbem\Repository'
-                    Add-ShadowTree $snap 'ProgramData\Microsoft\Search\Data\Applications\Windows' 'Windows.edb'
-                }
-                # --- Raw NTFS metafiles ($MFT, $LogFile), read from the same snapshot ---
-                Write-Log 'Extracting NTFS metafiles ($MFT, $LogFile) by raw volume read...'
-                Collect-RawNtfs -Device $snap.Cim.DeviceObject
-            }
-            finally { Remove-ShadowSnapshot $snap }
-        }
-    }
-
-    # --- Historical versions from existing shadow copies (-Vss) ---
+    # Existing shadow copies go first: making a new one can push the oldest out, and those
+    # are the ones that hold what was there before the incident.
     if ($Vss) {
         if (-not $script:IsElevated) {
             Write-Manifest -Action 'vss_history' -Command 'n/a' -Target $null -Category 'disk' `
                 -ExitCode $null -Bytes 0 -Sha256 $null -DurationMs 0 -Status 'skipped' `
                 -Message 'historical shadow-copy collection requires elevation'
-            Write-Log '  -Vss requested but not elevated - skipped' 'WARN'
+            Write-Log '  -Vss requires elevation - skipped' 'WARN'
         }
         else {
             Write-Log 'Collecting historical artifacts from existing shadow copies...'
             Collect-ShadowHistory
         }
     }
+
+    if (-not $script:IsElevated) {
+        Write-Manifest -Action 'vss_snapshot' -Command 'n/a' -Target $null -Category 'disk' `
+            -ExitCode $null -Bytes 0 -Sha256 $null -DurationMs 0 -Status 'skipped' `
+            -Message 'locked files (hives, Amcache, SRUM, browser databases) require elevation'
+        Write-Manifest -Action 'ntfs_raw' -Command 'n/a' -Target $null -Category 'disk' `
+            -ExitCode $null -Bytes 0 -Sha256 $null -DurationMs 0 -Status 'skipped' `
+            -Message 'raw NTFS access ($MFT / $LogFile) requires elevation'
+        Write-Log '  locked files and NTFS metafiles skipped - run elevated to acquire them' 'WARN'
+        Collect-DiskFiles -Profiles $profiles -Volumes $volumes
+        return
+    }
+
+    # Only the volumes files are taken from: the system one and any other with profiles.
+    $needed = @($script:SystemLetter) + @($profiles | ForEach-Object { $_.Substring(0, 1).ToUpper() } | Where-Object { $_ -in $volumes }) | Select-Object -Unique
+    try {
+        foreach ($letter in $needed) {
+            Write-Log "Creating a shadow copy of ${letter}: to read from..."
+            $snap = New-ShadowSnapshot -Letter $letter
+            if ($snap) { $script:Snapshots[$letter] = $snap }
+            else { Write-Log "  VSS unavailable ($script:VssDiag) - falling back to reg save / wevtutil / esentutl" 'WARN' }
+            Write-Manifest -Action 'vss_snapshot' -Command "Win32_ShadowCopy.Create ${letter}:" -Target $null -Category 'disk' `
+                -ExitCode $(if ($snap) { 0 }) -Bytes 0 -Sha256 $null -DurationMs 0 -Status $(if ($snap) { 'ok' } else { 'degraded' }) `
+                -Message $(if ($snap) { $script:VssDiag } else { "shadow copy unavailable: $script:VssDiag" })
+        }
+        Collect-DiskFiles -Profiles $profiles -Volumes $volumes
+        Write-Log 'Extracting NTFS metafiles ($MFT, $LogFile) by raw volume read...'
+        foreach ($letter in $volumes) {
+            $device = if ($script:Snapshots[$letter]) { $script:Snapshots[$letter].Cim.DeviceObject } else { '' }
+            Collect-RawNtfs -Letter $letter -Device $device
+        }
+    }
+    finally {
+        foreach ($snap in @($script:Snapshots.Values)) { Remove-ShadowSnapshot $snap }
+        $script:Snapshots.Clear()
+    }
     # NOTE: $UsnJrnl:$J still to come - it needs the $Extend index walked to find the record.
+}
+
+# What is collected. Every path is the live one; where it is read from is not decided here.
+function Collect-DiskFiles {
+    param([string[]]$Profiles, [string[]]$Volumes)
+    $win = $env:SystemRoot; $sys32 = "$win\System32"; $data = $env:ProgramData
+    $snapshot = $script:Snapshots.ContainsKey($script:SystemLetter)
+
+    # Registry hives. reg.exe writes a new, compacted hive without the deleted cells, so it
+    # is what is used when there is no snapshot, or when a hive could not be read from it.
+    if ($snapshot) { foreach ($h in 'SYSTEM', 'SOFTWARE', 'SAM', 'SECURITY', 'DEFAULT') { Add-Hive "$sys32\config\$h" } }
+    Save-SystemHives
+    if ($script:IsElevated -and -not $snapshot) { Save-LoadedUserHives }
+    if ($script:IsElevated) {
+        foreach ($u in $Profiles) {
+            Add-Hive "$u\NTUSER.DAT"
+            Add-Hive "$u\AppData\Local\Microsoft\Windows\UsrClass.dat"
+        }
+        Add-Hive "$win\AppCompat\Programs\Amcache.hve"
+    }
+
+    # Event logs - every channel present on the system, not a curated subset.
+    if ($snapshot) { Add-DiskTree -Root "$sys32\winevt\Logs" -Filter '*.evtx' } else { Export-EventLogs -LogDir "$sys32\winevt\Logs" }
+
+    # ESE databases, whole folders: the newest records are still in the transaction logs
+    if ($script:IsElevated) {
+        Add-DiskTree -Root "$sys32\sru"
+        Add-DiskTree -Root "$data\Microsoft\Network\Downloader"      # background transfers (BITS)
+        foreach ($u in $Profiles) { Add-DiskTree -Root "$u\AppData\Local\Microsoft\Windows\WebCache" }
+    }
+
+    # Prefetch (requires admin to enumerate)
+    Add-DiskTree -Root "$win\Prefetch" -Filter '*.pf'
+
+    # Scheduled task definitions (persistence T1053)
+    Add-DiskTree -Root "$sys32\Tasks"
+    Add-DiskTree -Root "$win\SysWOW64\Tasks"
+    Add-DiskTree -Root "$win\Tasks" -Filter '*.job'   # legacy AT-style jobs
+
+    # Standalone config / execution artifacts
+    Add-DiskFile -Source "$sys32\drivers\etc\hosts"
+    foreach ($f in 'PcaAppLaunchDic.txt', 'PcaGeneralDb0.txt', 'PcaGeneralDb1.txt') { Add-DiskFile -Source "$win\AppCompat\pca\$f" }
+    Add-DiskFile -Source "$win\AppCompat\Programs\RecentFileCache.bcf"
+
+    # Device / removable-media history
+    Add-DiskTree -Root "$win\INF" -Filter 'setupapi*.log'
+
+    # Deleted-file records: the $I index entries carry original path, size and delete
+    # time. The matching $R payloads are the deleted content itself and are not copied.
+    foreach ($letter in $Volumes) { Add-DiskTree -Root "${letter}:\`$Recycle.Bin" -Filter '$I*' }
+
+    # Endpoint protection history and host firewall
+    Add-DiskTree -Root "$data\Microsoft\Windows Defender\Support" -Filter 'MPLog-*'
+    Add-DiskTree -Root "$data\Microsoft\Windows Defender\Scans\History\Service"
+    Add-DiskTree -Root "$sys32\LogFiles\Firewall"
+
+    Add-DiskTree -Root "$sys32\config\RegBack"
+    Add-DiskTree -Root "$data\Microsoft\Windows\Start Menu\Programs\Startup"
+
+    foreach ($u in $Profiles) {
+        # Recent (LNK + Jump Lists), Startup, PowerShell history, outbound RDP cache
+        Add-DiskTree -Root "$u\AppData\Roaming\Microsoft\Windows\Recent"
+        Add-DiskTree -Root "$u\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup"
+        Add-DiskFile -Source "$u\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt"
+        Add-DiskTree -Root "$u\AppData\Local\Microsoft\Terminal Server Client\Cache"
+        if (-not $script:IsElevated) { continue }
+        # Every browser profile, not just Default - a second profile is a common way to keep
+        # activity out of the obvious place. SQLite keeps what is newest beside the database.
+        $history = 'History', 'History-journal', 'History-wal', 'History-shm'
+        Add-DiskTree -Root "$u\AppData\Local\Google\Chrome\User Data" -Filter $history
+        Add-DiskTree -Root "$u\AppData\Local\Microsoft\Edge\User Data" -Filter $history
+        Add-DiskTree -Root "$u\AppData\Roaming\Mozilla\Firefox\Profiles" -Filter 'places.sqlite', 'places.sqlite-wal', 'places.sqlite-shm'
+        Add-DiskTree -Root "$u\AppData\Local\ConnectedDevicesPlatform" -Filter 'ActivitiesCache.db', 'ActivitiesCache.db-wal', 'ActivitiesCache.db-shm'
+    }
+
+    if ($Profile -eq 'full') {
+        # Server roles, when present - access logs and the user access / SUM database
+        Add-DiskTree -Root "$env:SystemDrive\inetpub\logs\LogFiles"
+        Add-DiskTree -Root "$sys32\LogFiles\Sum"
+        # Windows Error Reporting (faulting-app paths; survives binary deletion)
+        Add-DiskTree -Root "$data\Microsoft\Windows\WER\ReportArchive"
+        Add-DiskTree -Root "$data\Microsoft\Windows\WER\ReportQueue"
+        if ($script:IsElevated) {
+            # The WMI repository (fileless persistence) and the search index, which retains
+            # metadata of files no longer on disk: Windows.edb, or Windows.db on Windows 11.
+            Add-DiskTree -Root "$sys32\wbem\Repository"
+            Add-DiskTree -Root "$data\Microsoft\Search\Data\Applications\Windows" `
+                -Filter 'Windows.edb', 'Windows*.db', 'Windows*.db-wal', 'Windows*.db-shm', '*.jtx', 'edb*.log', '*.jrs', 'edb.chk'
+        }
+    }
 }
 
 function Collect-Volatile {
     Write-Log 'Collecting volatile artifacts (live captures)'
     $v = Join-Path $outRoot 'volatile'
-
-    Invoke-Step -Action 'systeminfo' -Category 'volatile' -Command 'systeminfo' `
-        -Target (Join-Path $v 'systeminfo.txt') `
-        -Script { Save-NativeOutput -Path (Join-Path $v 'systeminfo.txt') -Exe 'systeminfo.exe' }
 
     Invoke-Step -Action 'timezone' -Category 'volatile' -Command 'Get-TimeZone; w32tm /query' `
         -Target (Join-Path $v 'timezone.txt') `
@@ -1142,6 +1294,13 @@ function Collect-Volatile {
                 Select-Object LocalAddress, LocalPort, RemoteAddress, RemotePort, State, OwningProcess |
                 Export-Csv -Path (Join-Path $v 'net_connections.csv') -NoTypeInformation -Encoding UTF8
         }
+
+    Invoke-Step -Action 'arp' -Category 'volatile' -Command 'arp -a' `
+        -Target (Join-Path $v 'arp.txt') `
+        -Script { Save-NativeOutput -Path (Join-Path $v 'arp.txt') -Exe 'arp.exe' -Arguments '-a' -IgnoreExitCode }
+    Invoke-Step -Action 'dns_cache' -Category 'volatile' -Command 'Get-DnsClientCache' `
+        -Target (Join-Path $v 'dns_cache.csv') `
+        -Script { Get-DnsClientCache -ErrorAction SilentlyContinue | Export-Csv -Path (Join-Path $v 'dns_cache.csv') -NoTypeInformation -Encoding UTF8 }
 
     Invoke-Step -Action 'services' -Category 'volatile' -Command 'Get-CimInstance Win32_Service' `
         -Target (Join-Path $v 'services.csv') `
@@ -1181,9 +1340,11 @@ function Collect-Volatile {
                 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce',
                 'HKLM\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Run',
                 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon',
-                'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options',
-                'HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run',
-                'HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce')
+                'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options')
+            # Every logged-on user, not the one running this.
+            foreach ($sid in ([Microsoft.Win32.Registry]::Users.GetSubKeyNames() | Where-Object { $_ -match '^S-1-(5-21|12-1)-[\d-]+$' })) {
+                foreach ($k in 'Run', 'RunOnce') { $keys += "HKU\$sid\SOFTWARE\Microsoft\Windows\CurrentVersion\$k" }
+            }
             Set-Content -Path $o -Value '' -Encoding UTF8
             foreach ($k in $keys) {
                 Add-Content -Path $o -Value "==== $k ====" -Encoding UTF8
@@ -1212,13 +1373,12 @@ function Collect-Volatile {
             Save-NativeOutput -Path $o -Exe 'net.exe' -Arguments 'use' -Append -IgnoreExitCode
         }
 
+    # Slow, and nothing in it changes while the rest is collected.
+    Invoke-Step -Action 'systeminfo' -Category 'volatile' -Command 'systeminfo' `
+        -Target (Join-Path $v 'systeminfo.txt') `
+        -Script { Save-NativeOutput -Path (Join-Path $v 'systeminfo.txt') -Exe 'systeminfo.exe' }
+
     if ($Profile -eq 'full') {
-        Invoke-Step -Action 'arp' -Category 'volatile' -Command 'arp -a' `
-            -Target (Join-Path $v 'arp.txt') `
-            -Script { Save-NativeOutput -Path (Join-Path $v 'arp.txt') -Exe 'arp.exe' -Arguments '-a' -IgnoreExitCode }
-        Invoke-Step -Action 'dns_cache' -Category 'volatile' -Command 'Get-DnsClientCache' `
-            -Target (Join-Path $v 'dns_cache.csv') `
-            -Script { Get-DnsClientCache -ErrorAction SilentlyContinue | Export-Csv -Path (Join-Path $v 'dns_cache.csv') -NoTypeInformation -Encoding UTF8 }
         Invoke-Step -Action 'drivers' -Category 'volatile' -Command 'driverquery /v /fo csv' `
             -Target (Join-Path $v 'drivers.csv') `
             -Script { Save-NativeOutput -Path (Join-Path $v 'drivers.csv') -Exe 'driverquery.exe' -Arguments '/v', '/fo', 'csv' }
@@ -1261,7 +1421,7 @@ function New-CollectionArchive {
             foreach ($file in $Files) {
                 $entry = $Leaf + '/' + $file.Substring($outRoot.Length + 1).Replace('\', '/')
                 [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-                    $zip, $file, $entry, [System.IO.Compression.CompressionLevel]::Optimal)
+                    $zip, (ConvertTo-LongPath $file), $entry, [System.IO.Compression.CompressionLevel]::Optimal)
             }
         }
         finally { $zip.Dispose() }
@@ -1290,7 +1450,7 @@ function Test-CollectionArchive {
             $rel = $file.Substring($outRoot.Length + 1).Replace('\', '/')
             if ($script:Hashes.ContainsKey($rel)) { continue }
             if (-not $entries.ContainsKey($rel)) { $problems.Add("missing: $rel") }
-            elseif ($entries[$rel].Length -ne (New-Object System.IO.FileInfo($file)).Length) { $problems.Add("size differs: $rel") }
+            elseif ($entries[$rel].Length -ne (New-Object System.IO.FileInfo((ConvertTo-LongPath $file))).Length) { $problems.Add("size differs: $rel") }
         }
     }
     finally { $zip.Dispose(); $sha.Dispose() }
@@ -1315,7 +1475,8 @@ function Compress-Collection {
         Write-Log "Compressing collection -> $leaf.zip"
         # Nothing may be logged from here until the archive is verified: collection.log is
         # one of the files being packed.
-        $files = [System.IO.Directory]::GetFiles($outRoot, '*', [System.IO.SearchOption]::AllDirectories)
+        $long = ConvertTo-LongPath $outRoot
+        $files = @([System.IO.Directory]::GetFiles($long, '*', [System.IO.SearchOption]::AllDirectories) | ForEach-Object { $outRoot + $_.Substring($long.Length) })
         $claimed = $true
         foreach ($path in $archive, "$archive.sha256") {
             [System.IO.File]::Create($path).Dispose()
@@ -1339,7 +1500,8 @@ function Compress-Collection {
 
     try {
         $problems = @(Test-CollectionArchive -Archive $archive -Files $files -Leaf $leaf)
-        $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256 -ErrorAction Stop).Hash.ToLower()
+        $hash = Get-FileDigest $archive
+        $script:FinalHash = $hash
         [System.IO.File]::WriteAllText("$archive.sha256", "$hash  $leaf.zip`n", $script:Utf8NoBom)
         $script:FinalArtifact = $archive
         Write-Log ("  archive: {0} ({1:N1} MB) sha256={2}" -f "$leaf.zip", ((Get-Item -LiteralPath $archive).Length / 1MB), $hash)
@@ -1356,7 +1518,12 @@ function Compress-Collection {
     }
     if (-not $KeepFolder) {
         Write-Log '  removing working folder (use -KeepFolder to retain it)'
-        Remove-Item -LiteralPath $outRoot -Recurse -Force -ErrorAction SilentlyContinue
+        try {
+            # Hidden and read-only files keep those attributes in the copy.
+            foreach ($f in $files) { [System.IO.File]::SetAttributes((ConvertTo-LongPath $f), 'Normal') }
+            [System.IO.Directory]::Delete($long, $true)
+        }
+        catch { Write-Host "  could not remove ${outRoot}: $($_.Exception.Message)" }
     }
 }
 
@@ -1364,8 +1531,8 @@ function Compress-Collection {
 #  Main
 # ==================================================================================
 $selected = @()
-if ($Disk) { $selected += 'disk' }
 if ($Volatile) { $selected += 'volatile' }
+if ($Disk) { $selected += 'disk' }
 if ($Memory) { $selected += 'memory' }
 
 Protect-OutputPath $outRoot
@@ -1507,8 +1674,9 @@ function Close-Collection {
 $finished = $false
 $outcome = 'interrupted'
 try {
-    if ($Disk) { Collect-Disk }
+    # Volatile first: copying gigabytes changes, and outlives, what is in memory.
     if ($Volatile) { Collect-Volatile }
+    if ($Disk) { Collect-Disk }
     if ($Memory) { Collect-Memory }
     $finished = $true
     $outcome = 'complete'
@@ -1536,6 +1704,10 @@ Compress-Collection
 
 Write-Host ''
 Write-Host "Collection written to: $script:FinalArtifact"
+if ($script:FinalHash) {
+    Write-Host "SHA-256: $script:FinalHash"
+    Write-Host 'Write that hash down away from this host: it is what proves the archive is this one.'
+}
 # Per-step detail lives in the manifest; the exit code only says whether to go and look.
 # Steps marked degraded do not count: an empty log or an unregistered channel is normal.
 if ($script:Counters.error -gt 0 -or $script:Incomplete -or -not $script:IsElevated) { exit 2 }

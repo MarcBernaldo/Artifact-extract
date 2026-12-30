@@ -56,13 +56,19 @@ $accented = 'Jos' + [char]0xE9 + ' ' + [char]0xF1 + '.txt'
 [System.IO.File]::WriteAllText((Join-Path $source 'other\deep\last.txt'), 'last', $utf8)
 [System.IO.File]::WriteAllText((Join-Path $source 'other\empty.log'), '', $utf8)
 [System.IO.File]::WriteAllText((Join-Path $source 'denied\unseen.txt'), 'x', $utf8)
+# Deeper than the 260 characters Windows allows without a prefix, and a junction.
+$deep = Join-Path $source ((1..6 | ForEach-Object { "$_".PadRight(45, 'd') }) -join '\')
+[void][System.IO.Directory]::CreateDirectory("\\?\$deep")
+[System.IO.File]::WriteAllText("\\?\$deep\deepest.txt", 'deepest', $utf8)
+New-Item -ItemType Junction -Path (Join-Path $source 'junction') -Target (Join-Path $source 'other') | Out-Null
+[System.IO.File]::SetCreationTimeUtc((Join-Path $source 'other\deep\last.txt'), [datetime]'2020-01-02T03:04:05')
 Set-Denied (Join-Path $source 'denied') $true
 
 # A runnable copy of the collector whose modules only touch the synthetic source.
 $text = [System.IO.File]::ReadAllText($collector)
 $stubs = @{
     'Collect-Disk'     = 'function Collect-Disk { Add-DiskTree -Root $env:AE_TEST_SOURCE; if ($env:AE_TEST_WAIT) { [System.IO.File]::WriteAllText($env:AE_TEST_WAIT, "ready"); Start-Sleep -Seconds 60 }; if ($env:AE_TEST_THROW) { throw "module failed" } }'
-    'Collect-Volatile' = 'function Collect-Volatile { }'
+    'Collect-Volatile' = 'function Collect-Volatile { Write-Manifest -Action "live" -Command "x" -Target $null -Category "volatile" -ExitCode $null -Bytes 0 -Sha256 $null -DurationMs 0 -Status "ok" }'
 }
 foreach ($f in ($functions | Where-Object { $stubs.ContainsKey($_.Name) } | Sort-Object { - $_.Extent.StartOffset })) {
     $text = $text.Remove($f.Extent.StartOffset, $f.Extent.EndOffset - $f.Extent.StartOffset).Insert($f.Extent.StartOffset, $stubs[$f.Name])
@@ -108,6 +114,7 @@ try {
     $run = Invoke-Collector 'full'
     Assert-True ($run.Zip.Count -eq 1 -and $run.Folder.Count -eq 0) 'one archive, working folder removed' $run.Log
     Assert-True ($run.Log -like '*archive verified*') 'archive verified before deleting'
+    Assert-True ($run.Log -like "*SHA-256: $([System.IO.File]::ReadAllText("$($run.Zip[0].FullName).sha256").Substring(0, 64))*") 'the hash to write down is on the screen'
     $z = [System.IO.Compression.ZipFile]::OpenRead($run.Zip[0].FullName)
     try {
         Assert-True ((Read-Entry $z '*/NTUSER.DAT') -eq 'hive') 'hidden files are in the archive'
@@ -118,6 +125,11 @@ try {
         $lines = @($manifest -split "`n" | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
         $bad = @($lines | Where-Object { $_.action -eq 'source_unreadable' })
         Assert-True ($bad.Count -eq 1 -and $bad[0].command -like '*denied*') 'the unreadable folder is in the manifest'
+        Assert-True ((Read-Entry $z '*/deepest.txt') -eq 'deepest') 'paths over 260 characters are collected'
+        Assert-True (@($z.Entries | Where-Object { $_.FullName -like '*junction*' }).Count -eq 0 -and @($lines | Where-Object { $_.action -eq 'link_not_followed' }).Count -eq 1) 'a junction is recorded, not followed'
+        Assert-True ($lines[0].action -eq 'live' -and @($lines | Where-Object { $_.category -eq 'disk' }).Count -gt 0) 'without switches, volatile and then disk'
+        $last = @($manifest -split "`n" | Where-Object { $_ -like '*last.txt*' })[0]
+        Assert-True ($last -like '*"source_created_utc":"2020-01-02T03:04:05*' -and $last -like '*"start_utc":"20*') 'the times of the original are written down' $last
         $empty = @($lines | Where-Object { $_.target -like '*empty.log' })
         Assert-True ($empty.Count -eq 1 -and $null -eq $empty[0].sha256 -and $empty[0].status -eq 'degraded') 'an empty file has a null hash and is not ok'
         $sha = [System.Security.Cryptography.SHA256]::Create()
@@ -144,7 +156,7 @@ try {
     Assert-True ($run.Exit -eq 2 -and $run.Zip.Count -eq 1) 'a failing module still yields a sealed archive' $run.Log
 
     Write-Host "`nArchive verification" -ForegroundColor Cyan
-    . ([scriptblock]::Create((($functions | Where-Object { $_.Name -in 'New-CollectionArchive', 'Test-CollectionArchive' } | ForEach-Object { $_.Extent.Text }) -join "`n")))
+    . ([scriptblock]::Create((($functions | Where-Object { $_.Name -in 'New-CollectionArchive', 'Test-CollectionArchive', 'ConvertTo-LongPath', 'Get-FileDigest' } | ForEach-Object { $_.Extent.Text }) -join "`n")))
     $outRoot = Join-Path $tmp 'case'
     New-Item -ItemType Directory -Path $outRoot | Out-Null
     $script:Hashes = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
@@ -178,30 +190,58 @@ try {
     Assert-True ($meta.case_id -eq 'C-1' -and $meta.operator -like 'A*B*') 'case and operator recorded' "$($meta.operator)"
     Assert-True ($last.action -eq 'collection_end' -and $last.sha256 -eq (Get-FileHash "$folder\metadata.json").Hash.ToLower()) 'the manifest seals metadata.json'
 
-    Write-Host "`nLocked files" -ForegroundColor Cyan
-    $names = 'Test-SourceFile', 'Test-Locked', 'Add-DiskFile', 'Add-ShadowFile', 'Add-LockedFiles', 'Copy-LockedEsentutl'
+    Write-Host "`nWhere files are read from" -ForegroundColor Cyan
+    $names = 'ConvertTo-LongPath', 'Test-SourceFile', 'Test-Locked', 'Get-TreeFiles', 'Copy-SourceFile', 'Resolve-Source', 'Get-CollectionPath', 'Test-Collected', 'Add-DiskFile', 'Add-DiskTree', 'Add-Hive'
     & {
         . ([scriptblock]::Create((($functions | Where-Object { $_.Name -in $names } | ForEach-Object { $_.Extent.Text }) -join "`n")))
-        function Invoke-Step { param($Action, $Category, $Command, $Target, $Script) $copied.Add($Command) }
-        function Copy-ShadowPath { param($Src, $Rel) $t = Join-Path $outRoot "C\$Rel"; New-Item -ItemType Directory (Split-Path $t) -Force | Out-Null; [System.IO.File]::Copy($Src, $t) }
-        function Write-Unreadable { param($Path, $Reason) $unread.Add($Path) }
-        $copied = New-Object 'System.Collections.Generic.List[string]'; $unread = New-Object 'System.Collections.Generic.List[string]'
-        $script:LockedFiles = New-Object 'System.Collections.Generic.List[string]'; $script:IsElevated = $true
-        $outRoot = Join-Path $tmp 'locked-out'
-        $paths = 'held.dat', 'gone.dat', 'free.dat' | ForEach-Object { Join-Path $tmp $_ }
-        foreach ($p in $paths) { [System.IO.File]::WriteAllText($p, 'live', $utf8) }
-        # The stand-in snapshot has the first file and not the second.
-        $snap = @{ Root = Join-Path $tmp 'snap' }
-        $inSnap = Join-Path $snap.Root $paths[0].Substring(3)
-        New-Item -ItemType Directory (Split-Path $inSnap) -Force | Out-Null
-        [System.IO.File]::WriteAllText($inSnap, 'from snapshot', $utf8)
-        $held = $paths[0..1] | ForEach-Object { [System.IO.File]::Open($_, 'Open', 'ReadWrite', 'None') }
-        try { foreach ($p in $paths) { Add-DiskFile -Source $p } } finally { $held | ForEach-Object { $_.Dispose() } }
-        Assert-True ($script:LockedFiles.Count -eq 2 -and $copied.Count -eq 1) 'locked files are put aside, the rest copied' "aside $($script:LockedFiles.Count), copied $($copied.Count)"
-        Add-LockedFiles $snap
-        $got = Join-Path $outRoot "C\$($paths[0].Substring(3))"
-        Assert-True ((Test-Path $got) -and [System.IO.File]::ReadAllText($got) -eq 'from snapshot') 'and taken from the shadow copy'
-        Assert-True ($unread.Count -eq 1 -and $unread[0] -eq $paths[1]) 'one missing there is recorded' "$unread"
+        function Assert-FreeSpace { param($Bytes) }
+        function Write-Unreadable { param($Path, $Reason) }
+        function Invoke-Step {
+            param($Action, $Category, $Command, $Target, $Source, $Script)
+            $actions.Add($Action)
+            if ($Action -ne 'esentutl_copy') { New-Item -ItemType Directory (Split-Path $Target) -Force | Out-Null; & $Script }
+        }
+        $actions = New-Object 'System.Collections.Generic.List[string]'
+        $script:IsElevated = $true; $script:Snapshots = @{}
+        $live = Join-Path $tmp 'live'; $letter = $live.Substring(0, 1).ToUpper()
+        $snapRoot = Join-Path $tmp 'snap'; $frozen = Join-Path $snapRoot $live.Substring(3)
+        New-Item -ItemType Directory $live, $frozen | Out-Null
+        $outRoot = Join-Path $tmp 'from-snapshot'
+        foreach ($n in 'HIVE', 'HIVE.LOG1', 'HIVE.LOG2', 'held.db') {
+            [System.IO.File]::WriteAllText("$live\$n", 'live', $utf8); [System.IO.File]::WriteAllText("$frozen\$n", 'frozen', $utf8)
+        }
+        [System.IO.File]::WriteAllText("$live\created-later", 'live', $utf8)
+        $held = [System.IO.File]::Open("$live\held.db", 'Open', 'ReadWrite', 'None')
+        try {
+            $script:Snapshots[$letter] = @{ Root = $snapRoot }
+            Add-Hive "$live\HIVE"; Add-DiskTree -Root $live
+            $got = @(Get-ChildItem (Get-CollectionPath $live) | ForEach-Object { [System.IO.File]::ReadAllText($_.FullName) })
+            Assert-True ($got.Count -eq 4 -and @($got | Where-Object { $_ -ne 'frozen' }).Count -eq 0) 'with a snapshot, everything comes from it and lands under its live path' "$($got.Count): $got"
+            Assert-True ($actions.Count -eq 4) 'nothing is collected twice' "$actions"
+
+            $script:Snapshots = @{}; $actions.Clear(); $outRoot = Join-Path $tmp 'from-live'
+            # As reg.exe would leave it.
+            New-Item -ItemType Directory (Get-CollectionPath $live) -Force | Out-Null
+            [System.IO.File]::WriteAllText((Get-CollectionPath "$live\HIVE"), 'saved', $utf8)
+            Add-Hive "$live\HIVE"
+            Assert-True ($actions.Count -eq 0) 'a hive saved by reg.exe is not given the logs of another moment' "$actions"
+            Add-DiskFile -Source "$live\held.db"; Add-DiskFile -Source "$live\created-later"
+            Assert-True ("$actions" -eq 'esentutl_copy file_copy') 'without one, a locked file goes to esentutl and the rest are copied' "$actions"
+        }
+        finally { $held.Dispose() }
+    }
+
+    Write-Host "`nClock" -ForegroundColor Cyan
+    & {
+        . ([scriptblock]::Create((($functions | Where-Object { $_.Name -eq 'Write-Manifest' } | ForEach-Object { $_.Extent.Text }) -join "`n")))
+        function Write-Log { param($Message, $Level) }
+        $script:ManifestPath = Join-Path $tmp 'clock.ndjson'; $script:Utf8NoBom = $utf8; $outRoot = $tmp
+        $script:Counters = [ordered]@{ ok = 0; error = 0; skipped = 0; degraded = 0; bytes = 0 }
+        $script:RunTime = [System.Diagnostics.Stopwatch]::StartNew(); $script:ClockOffset = 0
+        $script:StartUtc = (Get-Date).ToUniversalTime().AddHours(1)      # as if set back since
+        foreach ($n in 1, 2) { Write-Manifest -Action 'x' -Command 'x' -Target $null -Category 'disk' -ExitCode $null -Bytes 0 -Sha256 $null -DurationMs 0 -Status 'ok' }
+        $lines = @([System.IO.File]::ReadAllLines($script:ManifestPath))
+        Assert-True ($lines.Count -eq 3 -and $lines[1] -like '*clock_change*moved -3*') 'a change of the clock is recorded, once' "$lines"
     }
 
     Write-Host "`nInterruption" -ForegroundColor Cyan
@@ -227,7 +267,9 @@ try {
 finally {
     Set-Denied (Join-Path $source 'denied') $false
     $env:AE_TEST_SOURCE = $null; $env:AE_TEST_THROW = $null; $env:AE_TEST_WAIT = $null
-    Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    # The junction first, so that nothing is deleted through it.
+    [System.IO.Directory]::Delete((Join-Path $source 'junction'))
+    [System.IO.Directory]::Delete("\\?\$tmp", $true)
 }
 
 Write-Host ''

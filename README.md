@@ -14,6 +14,7 @@ Linux collection is not detected. The Windows live captures have no parser there
 > Status: **triage collector**. Locked files (registry hives + transaction logs, Amcache,
 > SRUM, NTUSER/UsrClass, browser history, timeline, WMI repository) and the NTFS metafiles
 > (`$MFT`, `$LogFile`) are acquired on Windows from a Volume Shadow Copy when elevated.
+> On Linux a bodyfile of the whole filesystem allows a timeline.
 > `$UsnJrnl:$J` and memory acquisition remain out of scope.
 
 ## Usage
@@ -21,7 +22,7 @@ Linux collection is not detected. The Windows live captures have no parser there
 Windows (elevated PowerShell):
 
 ```powershell
-.\artifact-extract.ps1                 # default: disk only (C\ volume layout)
+.\artifact-extract.ps1                 # default: volatile, then disk
 .\artifact-extract.ps1 -Volatile       # volatile captures only
 .\artifact-extract.ps1 -All            # disk + volatile + memory
 .\artifact-extract.ps1 -Disk -Profile full -Output D:\collections
@@ -30,17 +31,19 @@ Windows (elevated PowerShell):
 Linux (root shell):
 
 ```sh
-sh artifact-extract.sh                 # default: disk only ([root]/)
+sh artifact-extract.sh                 # default: volatile, then disk
 sh artifact-extract.sh --volatile
 sh artifact-extract.sh --all --profile full --output /mnt/collections
 ```
 
-### Flags (categories are additive; default = disk only)
+Up to 0.3 the default was disk only; since 0.4 that is `-Disk` / `--disk`.
+
+### Flags (default = volatile + disk; naming categories selects only those)
 
 | Windows        | Linux         | Collects                                      | Folder            |
 |----------------|---------------|-----------------------------------------------|-------------------|
-| *(none)*       | *(none)*      | disk artifacts (source layout)                | `C/` · `[root]/`  |
-| `-Disk`        | `--disk`      | same as default, explicit                     | `C/` · `[root]/`  |
+| *(none)*       | *(none)*      | live captures, then disk artifacts            | both of the below |
+| `-Disk`        | `--disk`      | disk artifacts at their original paths        | `C/`, `D/`… · `[root]/`, `bodyfile/` |
 | `-Volatile`    | `--volatile`  | live captures (processes, network, sessions)  | `volatile/` · `live_response/` |
 | `-Memory`      | `--memory`    | memory image *(stub in v1)*                    | `memory/`         |
 | `-All`         | `--all`       | disk + volatile + memory                      | all               |
@@ -87,6 +90,7 @@ Administrators and SYSTEM on Windows (plus the operator when not elevated).
 ```
 <host>_<os>_<UTCtimestamp>/
 ├── C/  ·  [root]/              disk artifacts at their original paths
+├── bodyfile/                  every file with its times, mactime format (Linux)
 ├── volatile/  ·  live_response/   live command captures
 ├── memory/                     memory image (when -Memory)
 ├── collection_manifest.ndjson  one JSON object per action (see below)
@@ -95,7 +99,8 @@ Administrators and SYSTEM on Windows (plus the operator when not elevated).
 └── manifest.sha256             SHA-256 of collection_manifest.ndjson (seals the chain)
 ```
 
-`C/` reproduces the source volume under its drive letter (`C\Windows\System32\config\SYSTEM`, …);
+`C/` reproduces the source volume under its drive letter (`C\Windows\System32\config\SYSTEM`, …),
+and any other local NTFS volume has its own folder beside it;
 `[root]/` mirrors the Linux filesystem root (`[root]/etc/hostname`, …). Files in
 `live_response/` are named after the command that produced them, as UAC does. `volatile/` / `live_response/` and `memory/` are additive
 siblings alongside the disk tree.
@@ -107,12 +112,13 @@ the log. All timestamps are **UTC ISO-8601**; the local offset is recorded once 
 `metadata.json`.
 
 ```json
-{"ts_utc":"2026-07-19T14:03:22Z","action":"registry_save","command":"reg save HKLM\\SYSTEM ...","target":"C/Windows/System32/config/SYSTEM","category":"disk","exit_code":0,"bytes":262144,"sha256":"e3b0c442...","duration_ms":41,"status":"ok"}
+{"ts_utc":"2026-07-19T14:03:22Z","start_utc":"2026-07-19T14:03:21Z","action":"vss_copy","command":"vss copy \"C:\\Windows\\System32\\config\\SYSTEM\"","target":"C/Windows/System32/config/SYSTEM","category":"disk","exit_code":0,"bytes":262144,"sha256":"e3b0c442...","duration_ms":412,"status":"ok","source_created_utc":"2025-01-10T09:00:00.0000000Z","source_modified_utc":"2026-07-19T13:58:02.1234567Z","source_accessed_utc":"2026-07-19T13:58:02.1234567Z"}
 ```
 
 | Field         | Meaning                                                      |
 |---------------|-------------------------------------------------------------|
 | `ts_utc`      | When the entry was written (end of the action), UTC ISO-8601 |
+| `start_utc`   | When the action began, UTC ISO-8601                         |
 | `action`      | Stable step identifier                                       |
 | `command`     | Exact command / operation performed                         |
 | `target`      | Output path, relative to the collection root                |
@@ -120,9 +126,13 @@ the log. All timestamps are **UTC ISO-8601**; the local offset is recorded once 
 | `exit_code`   | Process exit code (or `null` for internal steps)            |
 | `bytes`       | Size of the produced artifact                               |
 | `sha256`      | SHA-256 of the produced artifact, `null` if there is none   |
-| `duration_ms` | Wall-clock duration                                         |
+| `duration_ms` | Duration, by a timer that changes of the clock do not affect |
 | `status`      | `ok` \| `error` \| `skipped` \| `degraded`                  |
 | `message`     | Reason, when status ≠ `ok`; details otherwise                |
+| `source_*_utc`| On file copies, the times of the original: created, modified and accessed on Windows; modified, accessed and changed on Linux |
+
+A `clock_change` line means the system clock was moved during the collection, and by how much:
+times before and after it cannot be compared.
 
 The last line, `collection_end`, carries the hash of `metadata.json`, so sealing the manifest
 seals both. `schema_version` in `metadata.json` changes when either file changes in a way a
@@ -131,6 +141,22 @@ collector was killed before it could close.
 
 `live_response/process/proc/` holds three small files per process. They have no lines of their
 own: `proc.sha256` lists their hashes, and the manifest has the hash of that list.
+
+## Order of collection
+
+What disappears first is taken first, and nothing is done early that destroys something
+collected later:
+
+1. Live captures.
+2. Windows, with `-Vss`: the shadow copies already on the volume. Making a new one can push
+   the oldest out.
+3. Linux: the bodyfile, before copying changes any access time.
+4. Windows: one shadow copy per volume with user profiles, and every file from it. A hive and
+   its logs, or a database and its journal, are from the same instant.
+5. `$MFT` and `$LogFile`, from that same shadow copy.
+
+Without a shadow copy, `reg save`, `wevtutil` and `esentutl` take over, for the same list of
+files. `reg save` writes a new hive without its deleted cells, which is why it is not used first.
 
 ## Design principles
 
@@ -151,7 +177,7 @@ Files are written only under the output root, but a live collection is never fre
 
 - The default output is beside the script. On the system disk that overwrites unallocated
   space, where deleted evidence lives. Prefer `-Output` / `--output` on external media.
-- Windows, elevated: a shadow copy of `C:` is created and removed, which starts the VSS
+- Windows, elevated: a shadow copy of `C:`, and of any other volume with user profiles, is created and removed, which starts the VSS
   service and may make Windows discard the oldest existing shadow copy; a temporary link is
   created in `%TEMP%`.
 - Both: running programs leaves its own execution traces, and reading files may update their
@@ -207,8 +233,8 @@ powershell -File tests\Test-NtfsReader.ps1
 ```
 
 It covers the boot-sector geometry, the update sequence array, fragmented and sparse data
-runs, negative relative cluster offsets, the trailing partial cluster, and the 64-bit
-bounds a multi-gigabyte `$MFT` depends on.
+runs, negative relative cluster offsets, the trailing partial cluster, an `$MFT` in
+pieces described by other records, and the 64-bit bounds a multi-gigabyte one depends on.
 
 The privileged paths — shadow copy creation, raw volume reads, hive export — cannot be
 exercised from an ordinary session, so they are validated against a disposable VMware
@@ -227,7 +253,7 @@ shadow copy service state — before any collection is attempted.
 ## Scope & honest limitations
 
 - Locked files (Amcache, SRUM, NTUSER.DAT/UsrClass.dat, hive `.LOG1/.LOG2`, browser
-  history, WMI repository) — acquired on Windows via a single Volume Shadow Copy created for
+  history, WMI repository) — acquired on Windows via a Volume Shadow Copy created for
   the purpose, **elevated only**; they land in `C/` at their original paths, not in a separate
   folder. Without elevation they are marked `skipped` in the manifest.
 - `-Vss` additionally collects **historical** versions of the key artifacts (hives +
@@ -237,8 +263,10 @@ shadow copy service state — before any collection is attempted.
 - `$MFT` and `$LogFile` — extracted by reading the volume raw and following the metafile's
   own data runs, **elevated only**. The read is taken from the same shadow copy as the
   locked files above, so the metafiles are consistent with the rest of the collection and
-  nothing shifts underneath a multi-gigabyte read. An extraction that the base MFT record
-  cannot fully describe is reported as incomplete rather than written out short.
+  nothing shifts underneath a multi-gigabyte read. Taken from every local NTFS volume,
+  except the one the collection is being written to. Heavily fragmented ones are followed
+  through `$ATTRIBUTE_LIST`.
+- Volumes locked by BitLocker or not in NTFS are recorded as skipped.
 - `$UsnJrnl:$J` — **deferred** (sparse-file handling).
 - The `$I` index entries in `$Recycle.Bin` are collected (original path, size, delete
   time); the `$R` payloads — the deleted content itself — are not.

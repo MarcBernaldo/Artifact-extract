@@ -24,10 +24,10 @@ from artifact_engine.core.runner import HandlerSkip  # noqa: E402
 from artifact_engine.models import ProfileManifest  # noqa: E402
 
 HANDLERS = ("process_network firewall kernel logins machineinfo packages services sessions storage "
-            "proc_identity proc_anomalies tasks containers ebpf exfil_commands").split()
+            "proc_identity proc_anomalies tasks containers ebpf exfil_commands bodyfile").split()
 # Every host has these, whatever it runs.
 MUST_HAVE_ROWS = ("art_process_network art_process_identity art_routes art_machine_info "
-                  "art_packages art_services art_storage art_tasks art_kernel_modules").split()
+                  "art_packages art_services art_storage art_tasks art_kernel_modules art_bodyfile").split()
 # Collected for the analyst; Artifact Engine has no reader for them yet.
 NO_READER = {
     "network/ip_route_show_table_all.txt", "process/ps_-ef.txt", "process/ps_auxwww.txt",

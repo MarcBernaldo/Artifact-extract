@@ -65,6 +65,21 @@ Assert-That ($f -and [Text.Encoding]::ASCII.GetString((Get-Head $f.FullName 7)) 
 Assert-That (@($entries | Where-Object { $_.action -eq 'vss_snapshot' -and $_.status -ne 'ok' }).Count -eq 0) 'shadow copy available' `
     (($entries | Where-Object { $_.action -eq 'vss_snapshot' } | ForEach-Object { $_.message }) -join ' | ')
 
+# Order and origin.
+function Get-Position([string]$Action) { for ($i = 0; $i -lt $entries.Count; $i++) { if ($entries[$i].action -eq $Action) { return $i } }; return -1 }
+$live = Get-Position 'processes'; $snapshot = Get-Position 'vss_snapshot'; $history = Get-Position 'vss_history'
+if ($live -ge 0) { Assert-That ($live -lt $snapshot) 'live captures before the disk' "($live, $snapshot)" }
+if ($ShadowsBefore -gt 0 -and $history -ge 0) {
+    Assert-That ($history -lt $snapshot) 'existing shadow copies before making our own' "($history, $snapshot)"
+    Assert-That (@($entries | Where-Object { $_.action -eq 'vss_historical' -and $_.target -like 'VSS1/*config/SYSTEM' }).Count -eq 1) 'and their hives collected'
+}
+foreach ($hive in 'SYSTEM', 'SOFTWARE', 'SAM', 'SECURITY', 'DEFAULT') {
+    $e = @($entries | Where-Object { $_.target -match "^[A-Z]/.*/config/$hive(\.LOG[12])?$" -and $_.status -eq 'ok' })
+    Assert-That ($e.Count -ge 2 -and @($e | Where-Object { $_.action -ne 'vss_copy' }).Count -eq 0) "$hive and its logs are from the same snapshot" `
+        (($e | ForEach-Object { "$($_.action) $($_.target)" }) -join ' | ')
+}
+Assert-That (@($entries | Where-Object { $_.action -in 'registry_save', 'eventlog_export', 'esentutl_copy' }).Count -eq 0) 'no fallback was needed'
+
 if ($ShadowsBefore -ge 0) {
     $after = @(Get-CimInstance Win32_ShadowCopy).Count
     Assert-That ($after -eq $ShadowsBefore) 'no shadow copy left behind' "(before $ShadowsBefore, after $after)"
