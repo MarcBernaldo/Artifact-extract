@@ -185,6 +185,7 @@ Files are written only under the output root, but a live collection is never fre
 - On a host with a rootkit, the native tools this relies on can be made to lie. Take memory
   or a disk image as well when that is a possibility.
 
+The Linux bodyfile walks every local filesystem: about a minute per million files, 30 at most.
 Every external command has a time limit. On Linux, network mounts that do not answer are
 skipped, sparse giants such as `lastlog` are not read, and the `quick` profile keeps the
 newest 1 GB of the systemd journal; each of those is recorded in the manifest.

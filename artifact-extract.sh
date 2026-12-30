@@ -505,8 +505,8 @@ write_bodyfile() {
             set -- "$@" -o -path "$_mp"
         done < /proc/mounts
     fi
-    # A line break in a name would let whoever chose it write lines of their own: those are
-    # quoted by stat. Files that vanish while being listed are normal; the rest is not.
+    # A line break in a name would let whoever chose it write lines of their own: there it
+    # becomes a question mark. Files that vanish while being listed are normal; the rest is not.
     _limit_was=$STEP_TIMEOUT; STEP_TIMEOUT=$BODYFILE_TIMEOUT
     # shellcheck disable=SC2016  # expanded by the inner shell
     run_step bodyfile "find $_bf_root -exec stat {} +" "$OUT_ROOT/bodyfile/bodyfile.txt" disk sh -c '
@@ -514,7 +514,8 @@ write_bodyfile() {
         "$@" 2>"$err"; rc=$?
         [ "$rc" -le 1 ] || exit "$rc"
         ! grep -v "No such file or directory" "$err" >&2' sh "$WORK/bodyfile.err" \
-        find "$_bf_root" \( "$@" \) -prune -o -path "*$_nl*" -exec stat -c "0|%N|$_fields" {} + -o -exec stat -c "0|%n|$_fields" {} +
+        find "$_bf_root" \( "$@" \) -prune -o -path "*$_nl*" -exec sh -c '
+            for f do s=$(stat -c "$0" "$f") && printf "0|%s|%s\n" "$(printf "%s" "$f" | tr "\n" "?")" "$s"; done' "$_fields" {} + -o -exec stat -c "0|%n|$_fields" {} +
     STEP_TIMEOUT=$_limit_was
 }
 

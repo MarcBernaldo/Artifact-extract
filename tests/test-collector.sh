@@ -160,7 +160,7 @@ check 'bodyfile has a line per file, eleven fields' eq "$(grep -c '^0|.*|[0-9]*|
 check '... with the right modification time' has "$B" "/a|b|.*|$(stat -c %Y "$S/body/a|b" 2>/dev/null)|"
 check '... links themselves, even dangling' has "$B" 'dangling.*|l'
 check '... and nothing under an excluded mount' hasnt "$B" 'inside'
-if stat --version >/dev/null 2>&1; then check 'a line break in a name cannot forge a line' hasnt "$B" '^0|forged'; fi
+check 'a line break in a name cannot forge a line' has "$B" 'x?0|forged|'
 _when=$(TZ=UTC0 stat -c %y "$S/body/a|b" | cut -c1-16 | tr ' ' T)
 check 'the manifest has the source times, in UTC' has "$M" "\"source_modified_utc\":\"$_when:05.*Z\""
 check '... and when each step began' eq "$(grep -vc '"start_utc":"20' "$M")" 0
